@@ -171,6 +171,24 @@ func ResolvedDocRoot() string {
 	return resolvedDocRoot
 }
 
+// requestScheme 返回客户端实际使用的协议。
+// Nginx 反代到本机时 r.TLS 为 nil，必须以代理写入的 X-Forwarded-Proto 为准。
+func requestScheme(r *http.Request) string {
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+		return proto
+	}
+	if strings.Contains(r.Header.Get("CF-Visitor"), "https") {
+		return "https"
+	}
+	if strings.Contains(r.Header.Get("Forwarded"), "proto=https") {
+		return "https"
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
 // Handler 返回纯 Go PHP 的 HTTP 处理器。
 // 映射：GET/POST 参数 -> $_GET/$_POST/$_COOKIE/$_SERVER，php://input 注入请求体，
 // 执行磁盘脚本并将 echo/header/exit 映射为 HTTP 响应。
@@ -346,7 +364,24 @@ func Handler() http.HandlerFunc {
 			}
 			env.SetCookie(name, val)
 		}
-		env.SetRequestURI(r.URL.RequestURI())
+		// 对外路径与原生 PHP 一致：剥掉 Go 内部路由前缀（如 /php/）。
+		// SCRIPT_FILENAME 仍用内部解析结果，只转换暴露给脚本的 URL 变量。
+		publicPath := p
+		if !strings.HasPrefix(publicPath, "/") {
+			publicPath = "/" + publicPath
+		}
+		publicEscapedPath := r.URL.EscapedPath()
+		if cfg.Path != "" {
+			publicEscapedPath = strings.TrimPrefix(publicEscapedPath, cfg.Path)
+		}
+		if !strings.HasPrefix(publicEscapedPath, "/") {
+			publicEscapedPath = "/" + publicEscapedPath
+		}
+		requestURI := publicEscapedPath
+		if r.URL.RawQuery != "" {
+			requestURI += "?" + r.URL.RawQuery
+		}
+		env.SetRequestURI(requestURI)
 		env.SetServer("REQUEST_METHOD", r.Method)
 		// REMOTE_ADDR 仅取 IP（去掉端口），与原生 PHP 一致；
 		// 否则 RemoteAddr 含随机源端口，md5(ip+ua) 类 userid 每次请求都会变，导致缓存条目不断新增
@@ -358,19 +393,19 @@ func Handler() http.HandlerFunc {
 		if pathInfo != "" {
 			// PATH_INFO 路由：SCRIPT_NAME 是 URL 中脚本部分（去掉子路径），
 			// PHP_SELF 保持完整 URL 路径，PATH_INFO 单独暴露。
-			// 例如 /php/ysptp.php/cctv1.m3u8 → SCRIPT_NAME=/php/ysptp.php, PATH_INFO=/cctv1.m3u8
-			scriptName := strings.TrimSuffix(r.URL.Path, pathInfo)
+			// 例如 /ysptp.php/cctv1.m3u8 → SCRIPT_NAME=/ysptp.php, PATH_INFO=/cctv1.m3u8
+			scriptName := strings.TrimSuffix(publicPath, pathInfo)
 			env.SetServer("SCRIPT_NAME", scriptName)
 			env.SetServer("SCRIPT_FILENAME", scriptPath)
 			env.SetServer("PATH_INFO", pathInfo)
-			env.SetServer("PHP_SELF", r.URL.Path)
+			env.SetServer("PHP_SELF", publicPath)
 		} else {
-			env.SetServer("SCRIPT_NAME", r.URL.Path)
+			env.SetServer("SCRIPT_NAME", publicPath)
 			env.SetServer("SCRIPT_FILENAME", scriptPath)
-			env.SetServer("PHP_SELF", r.URL.Path)
+			env.SetServer("PHP_SELF", publicPath)
 		}
 		env.SetServer("QUERY_STRING", r.URL.RawQuery)
-		env.SetServer("REQUEST_URI", r.URL.RequestURI())
+		env.SetServer("REQUEST_URI", requestURI)
 		// HTTP headers → $_SERVER（PHP 风格：HTTP_ 前缀 + 大写 + 下划线）
 		for k, vs := range r.Header {
 			// 跳过 Content-Type/Content-Length（PHP 单独处理）
@@ -390,14 +425,15 @@ func Handler() http.HandlerFunc {
 			serverName = h
 			serverPort = p
 		}
-		if serverPort == "80" && r.TLS != nil {
+		scheme := requestScheme(r)
+		if scheme == "https" && serverPort == "80" {
 			serverPort = "443"
 		}
 		env.SetServer("HTTP_HOST", host)
 		env.SetServer("SERVER_NAME", serverName)
 		env.SetServer("SERVER_PORT", serverPort)
 		env.SetServer("SERVER_PROTOCOL", r.Proto)
-		if r.TLS != nil {
+		if scheme == "https" {
 			env.SetServer("HTTPS", "on")
 		}
 		body := ""
