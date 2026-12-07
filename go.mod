@@ -11,7 +11,7 @@ require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/asticode/go-astits v1.17.0
 	github.com/bluenviron/gortsplib/v5 v5.7.0
-	github.com/bluenviron/mediacommon/v2 v2.10.0
+	github.com/bluenviron/mediacommon/v2 v2.10.1
 	github.com/cloudflare/tableflip v1.2.3
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/fsnotify/fsnotify v1.10.1
