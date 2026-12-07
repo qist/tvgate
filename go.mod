@@ -16,7 +16,7 @@ require (
 	github.com/dlclark/regexp2 v1.12.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/jedisct1/go-dnsstamps v0.0.0-20240423203910-07a0735c7774
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/pion/rtp v1.10.6
 	github.com/quic-go/quic-go v0.66.0
 	github.com/shirou/gopsutil/v3 v3.24.5
