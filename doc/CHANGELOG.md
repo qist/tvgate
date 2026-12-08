@@ -8,6 +8,15 @@
 > 本仓库 `v*` tag 发布的 `TVGate-android-arm64-v8a.zip` / `TVGate-android-arm32-v7a.zip`
 > 是可直接运行或内嵌的服务端二进制；APK 由独立仓库构建，内嵌同版本服务端。
 
+### v3.4.11
+
+```
+1、内嵌服务端同步至 v3.4.11 — 纯 Go PHP 兼容性补齐（取流脚本不再挂死、加密/编码对齐原生 PHP、
+   header 状态码与日期解析可用）、仓库同步支持手动触发/排除清单/绝对路径
+   （详见服务端 v3.4.11 条目）
+2、App 前端无改动 — APK 由 tvgate-android 仓库按同一版本号重新打包，覆盖安装即可升级
+```
+
 ### v3.4.10
 
 ```
@@ -372,6 +381,35 @@
 ---
 
 ## 服务端 (tvgate)
+
+### v3.4.11
+
+```
+1、纯 Go PHP 脚本兼容性补齐 — 表达式内支持后缀 ++/--、嵌套下标赋值/自增（含 by-ref 数组），
+   修复取流脚本 while 循环永不退出导致请求挂死；curl_multi_getcontent 在 CURLOPT_HEADER
+   下返回「响应头+正文」；exit() 先求值参数再置退出标志，参数内输出不再丢失
+2、加密与编码对齐原生 PHP — 新增 des-ede / des-ede3 的 CBC/ECB，密钥按 OpenSSL 语义归一化；
+   rawurlencode / urlencode / rawurldecode / http_build_query 按 PHP 字节规则编码，
+   修复双重编码导致的签名鉴权失败
+3、PHP 语法与路径变量 — header() 支持 replace 与第三参数状态码（301/302）；
+   DateTime::createFromFormat 返回对象，支持 @时间戳、DateTimeZone、setTimezone；
+   str_replace / str_ireplace 支持数组；array_filter / array_map / usort / uasort / uksort
+   支持闭包回调，新增 <=>；字符串插值按字节规则扫描多字节字符，foreach 数字键与
+   array_keys 还原为 int；SCRIPT_NAME / PHP_SELF / REQUEST_URI 剥掉内部 /php/ 前缀，
+   反代场景按 X-Forwarded-Proto / CF-Visitor / Forwarded 识别 HTTPS
+4、仓库同步：手动同步与排除清单 — 每个仓库新增「立即同步」按钮（POST api/sync/run，
+   与定时循环共用互斥锁串行执行，并校验 repo/branch）；sync[].exclude 支持目录前缀与
+   * ? 通配符，命中项不下载、不覆盖、不删除，并从 manifest 移除
+5、仓库同步：绝对路径目标 — local_path 支持绝对路径（如 /opt/nginx/conf/waf），新增顶层
+   sync_allowed_roots 放行 /usr/share/nginx/html 等合法 web 根，/、/etc、/root、/proc、
+   隐藏目录、配置/程序目录等硬禁区始终拒绝；Web 同步页可直接增删并独立保存
+6、路径安全加固 — 创建前预检父目录软链、创建后解析真实路径，每个写入/删除文件再做符号
+   链接归位校验；隐藏目录整体跳过，避免 .git 对象刷孤立文件日志；配置写回改为同目录
+   .tmp + rename 原子替换
+7、依赖升级 — quic-go 0.66.0、golang.org/x/net 0.63.0、miekg/dns 1.1.74、
+   gortsplib 5.7.1、react-router 7.18.7、terser 5.51.4
+8、兼容性 — 配置格式向后兼容，旧 config.yaml 可直接使用；新增字段均有默认值
+```
 
 ### v3.4.10
 
