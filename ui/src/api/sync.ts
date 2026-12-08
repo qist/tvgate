@@ -16,6 +16,7 @@ export interface SyncEntry {
   backup: boolean;
   delete: boolean;
   protect: string[];
+  exclude: string[];
 }
 
 const base = () => resolveBase() + "api/sync";
@@ -36,6 +37,24 @@ export async function saveConfig(entries: SyncEntry[]): Promise<void> {
     body: JSON.stringify(entries),
   });
   if (!r.ok) throw new Error(await r.text());
+}
+
+/** 手动触发一次同步（使用已保存配置）；返回后端摘要。 */
+export async function syncNow(input: { index: number; repo?: string; branch?: string }): Promise<string> {
+  const r = await fetch(`${base()}/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify(input),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(text);
+  try {
+    const data = JSON.parse(text);
+    return data?.message || "同步完成";
+  } catch {
+    return "同步完成";
+  }
 }
 
 export async function fetchBranches(input: { type?: string; host?: string; repo: string; token?: string }): Promise<string[]> {
@@ -68,5 +87,6 @@ export function defaultEntry(): SyncEntry {
     backup: true,
     delete: false,
     protect: [],
+    exclude: [],
   };
 }

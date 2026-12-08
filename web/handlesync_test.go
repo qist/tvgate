@@ -1,9 +1,14 @@
 package web
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/qist/tvgate/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -29,6 +34,7 @@ func TestReplaceSyncConfigNodeTag(t *testing.T) {
 		"delete":     false,
 		"timeout":    "15s",
 		"protect":    []interface{}{"tv.txt", "private/"},
+		"exclude":    []interface{}{"vendor/", "*.tmp"},
 	}
 	if err := replaceSyncConfigNode(&node, []map[string]interface{}{entry}); err != nil {
 		t.Fatal(err)
@@ -50,6 +56,7 @@ func TestReplaceSyncConfigNodeTag(t *testing.T) {
 			Branch    string   `yaml:"branch"`
 			LocalPath string   `yaml:"local_path"`
 			Protect   []string `yaml:"protect"`
+			Exclude   []string `yaml:"exclude"`
 		} `yaml:"sync"`
 	}
 	if err := yaml.Unmarshal(out, &cfg); err != nil {
@@ -64,6 +71,9 @@ func TestReplaceSyncConfigNodeTag(t *testing.T) {
 	}
 	if len(got.Protect) != 2 || got.Protect[0] != "tv.txt" {
 		t.Fatalf("protect 不匹配: %+v", got.Protect)
+	}
+	if len(got.Exclude) != 2 || got.Exclude[0] != "vendor/" {
+		t.Fatalf("exclude 不匹配: %+v", got.Exclude)
 	}
 }
 
@@ -99,5 +109,112 @@ func TestReplaceSyncConfigNodeMulti(t *testing.T) {
 	}
 	if cfg.Sync[0].Repo != "qist/tvbox" || cfg.Sync[1].Repo != "qist/php-scripts" {
 		t.Fatalf("条目不匹配: %+v", cfg.Sync)
+	}
+}
+
+// TestHandleSyncRun 验证手动同步接口的参数校验、仓库匹配与回调结果。
+func TestHandleSyncRun(t *testing.T) {
+	config.CfgMu.Lock()
+	oldSync := config.Cfg.Sync
+	config.Cfg.Sync = []config.SyncConfig{
+		{Name: "a", Enabled: true, Repo: "o/a", Branch: "main"},
+		{Name: "b", Enabled: false, Repo: "o/b", Branch: "main"},
+	}
+	config.CfgMu.Unlock()
+	defer func() {
+		config.CfgMu.Lock()
+		config.Cfg.Sync = oldSync
+		config.CfgMu.Unlock()
+	}()
+
+	oldFn := SyncRunFunc
+	defer func() { SyncRunFunc = oldFn }()
+
+	called := -1
+	SyncRunFunc = func(index int) (string, error) {
+		called = index
+		return "同步完成（1ms）", nil
+	}
+
+	h := &ConfigHandler{}
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/sync/run", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h.handleSyncRun(rec, req)
+		return rec
+	}
+
+	rec := post(`{"index":0,"repo":"o/a","branch":"main"}`)
+	if rec.Code != http.StatusOK || called != 0 {
+		t.Fatalf("有效请求: code=%d called=%d body=%s", rec.Code, called, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"success"`) {
+		t.Fatalf("响应缺少 success: %s", rec.Body.String())
+	}
+
+	if rec := post(`{"index":1}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("未启用应 400，实际 %d", rec.Code)
+	}
+	if rec := post(`{"index":0,"repo":"o/other"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("仓库不匹配应 409，实际 %d", rec.Code)
+	}
+	if rec := post(`{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺少 index 应 400，实际 %d", rec.Code)
+	}
+	if rec := post(`{"index":9}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("越界 index 应 400，实际 %d", rec.Code)
+	}
+
+	SyncRunFunc = func(int) (string, error) { return "", fmt.Errorf("boom") }
+	if rec := post(`{"index":0}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("同步失败应 500，实际 %d", rec.Code)
+	}
+}
+
+// TestHandleSyncConfigIncludesExclude 验证读取配置时返回 exclude 字段（前端依赖）。
+func TestHandleSyncConfigIncludesExclude(t *testing.T) {
+	config.CfgMu.Lock()
+	oldSync := config.Cfg.Sync
+	config.Cfg.Sync = []config.SyncConfig{{
+		Name:    "a",
+		Enabled: true,
+		Repo:    "o/a",
+		Exclude: []string{"vendor/", "*.tmp"},
+	}}
+	config.CfgMu.Unlock()
+	defer func() {
+		config.CfgMu.Lock()
+		config.Cfg.Sync = oldSync
+		config.CfgMu.Unlock()
+	}()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sync/config", nil)
+	rec := httptest.NewRecorder()
+	(&ConfigHandler{}).handleSyncConfig(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"exclude":["vendor/","*.tmp"]`) {
+		t.Fatalf("响应缺少 exclude: %s", rec.Body.String())
+	}
+}
+
+// TestValidateSyncLocalPaths 绝对 local_path 复用 docroot 安全规则。
+func TestValidateSyncLocalPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("绝对路径规则按 Unix 校验")
+	}
+	ok := []map[string]interface{}{
+		{"local_path": "tvbox"},
+		{},
+		{"local_path": "/opt/nginx/conf/waf"},
+	}
+	if err := validateSyncLocalPaths(ok); err != nil {
+		t.Fatalf("安全路径不应被拒绝: %v", err)
+	}
+	for _, p := range []string{"/", "/etc", "/etc/nginx", "/root/x", "/opt/.ssh/x"} {
+		if err := validateSyncLocalPaths([]map[string]interface{}{{"local_path": p}}); err == nil {
+			t.Errorf("local_path=%q 应被拒绝", p)
+		}
 	}
 }

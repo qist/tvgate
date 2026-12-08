@@ -158,6 +158,7 @@ func (h *ConfigHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(webPath+"api/sync/config", h.cookieAuth(h.handleSyncConfig))
 	mux.HandleFunc(webPath+"api/sync/config/save", h.cookieAuth(h.handleSyncConfigSave))
 	mux.HandleFunc(webPath+"api/sync/branches", h.cookieAuth(h.handleSyncBranches))
+	mux.HandleFunc(webPath+"api/sync/run", h.cookieAuth(h.handleSyncRun))
 
 	// 定时任务模块
 	mux.HandleFunc(webPath+"api/tasks/config", h.cookieAuth(h.handleTasksConfig))

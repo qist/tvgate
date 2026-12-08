@@ -3,6 +3,7 @@ package sync
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,13 +15,15 @@ import (
 
 // ApplyResult 一次同步的统计结果
 type ApplyResult struct {
-	Updated   int // 覆盖已存在文件
-	Added     int // 新增文件
-	Deleted   int // 删除文件
-	Errors    []string
+	Updated int // 覆盖已存在文件
+	Added   int // 新增文件
+	Deleted int // 删除文件
+	Errors  []string
 }
 
 // safeLocalPath 校验 relPath 安全并返回 localRoot 下的绝对路径（防 ../ 穿越）。
+// 除字符串前缀校验外，还会解析符号链接，确保真实写入位置不逃出 localRoot
+// （对齐 web 代码管理器的 assertInside 做法：docroot 内某层 symlink 指向外部时拒绝）。
 func safeLocalPath(localRoot, relPath string) (string, error) {
 	rel := filepath.Clean(relPath)
 	if rel == "." || rel == "" {
@@ -33,7 +36,46 @@ func safeLocalPath(localRoot, relPath string) (string, error) {
 	if target != localRoot && !strings.HasPrefix(target, localRoot+string(filepath.Separator)) {
 		return "", fmt.Errorf("路径穿越被拒绝: %q", relPath)
 	}
+	if err := assertInsideRoot(localRoot, target); err != nil {
+		return "", err
+	}
 	return target, nil
+}
+
+// assertInsideRoot 对目标路径做符号链接解析，确保真实位置仍在 localRoot 内。
+// 目标尚不存在时校验最近的已存在祖先目录，防止通过目录软链接写到同步根之外。
+func assertInsideRoot(localRoot, target string) error {
+	info, err := os.Stat(localRoot)
+	if err != nil || !info.IsDir() {
+		// 同步根尚未创建（调用方随后 MkdirAll）：字符串前缀校验已足够
+		return nil
+	}
+	realRoot, err := filepath.EvalSymlinks(localRoot)
+	if err != nil {
+		return fmt.Errorf("无法解析同步根目录: %v", err)
+	}
+	probe := target
+	if _, err := os.Lstat(probe); err != nil {
+		probe = filepath.Dir(probe)
+		for {
+			if _, err := os.Lstat(probe); err == nil {
+				break
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				return fmt.Errorf("无法定位目标路径: %s", target)
+			}
+			probe = parent
+		}
+	}
+	real, err := filepath.EvalSymlinks(probe)
+	if err != nil {
+		return fmt.Errorf("无法解析目标路径: %v", err)
+	}
+	if real != realRoot && !strings.HasPrefix(real, realRoot+string(filepath.Separator)) {
+		return fmt.Errorf("目标路径经符号链接指向同步目录之外: %s", real)
+	}
+	return nil
 }
 
 // isProtected 判断 relPath 是否落在 protect 保护清单内（支持目录前缀）。
@@ -46,6 +88,44 @@ func isProtected(protect []string, relPath string) bool {
 		}
 		if rel == p || strings.HasPrefix(rel, p+string(filepath.Separator)) {
 			return true
+		}
+	}
+	return false
+}
+
+// isExcluded 判断 relPath 是否命中同步排除清单（exclude）：
+//   - 目录前缀：private/ 命中 private 下所有文件（也命中目录本身）
+//   - 通配符：*.tmp、cache/*、** 不跨层的 path.Match 规则；同时支持按文件名匹配
+//
+// 命中项完全跳过：不下载、不覆盖、不删除，并从 manifest 中移除。
+func isExcluded(exclude []string, relPath string) bool {
+	rel := filepath.ToSlash(filepath.Clean(relPath))
+	for _, raw := range exclude {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		p = filepath.ToSlash(filepath.Clean(p))
+		if p == "." {
+			continue
+		}
+		if rel == p || strings.HasPrefix(rel, p+"/") {
+			return true
+		}
+		if strings.ContainsAny(p, "*?[") {
+			if ok, _ := path.Match(p, rel); ok {
+				return true
+			}
+			if ok, _ := path.Match(p, path.Base(rel)); ok {
+				return true
+			}
+			// cache/* 这类目录通配：也匹配其子目录下的文件
+			parts := strings.Split(rel, "/")
+			for i := 1; i < len(parts); i++ {
+				if ok, _ := path.Match(p, strings.Join(parts[:i], "/")); ok {
+					return true
+				}
+			}
 		}
 	}
 	return false

@@ -320,11 +320,12 @@ type SyncConfig struct {
 	Token     string        `yaml:"token"`      // PAT（GitHub: ghp_xxx；GitLab: glpat_xxx；Gitee: 私人令牌），可留空仅用于公开仓库
 	Interval  time.Duration `yaml:"interval"`   // 轮询间隔（最小 10s）
 	RepoPath  string        `yaml:"repo_path"`  // 仓库内源子目录（"." = 仓库根）
-	LocalPath string        `yaml:"local_path"` // 本地目标，以 php docroot 为锚点；"." = docroot 根，"tvbox" = docroot/tvbox
+	LocalPath string        `yaml:"local_path"` // 本地目标：相对路径以 php docroot 为锚点（"." = docroot 根，"tvbox" = docroot/tvbox）；绝对路径直接使用（如 /opt/nginx/conf/waf），需通过与 docroot 相同的安全校验
 	OnlyPHP   bool          `yaml:"only_php"`   // 是否只同步 PHP 文件（tvbox 混合内容默认 false 全量）
 	Backup    *bool         `yaml:"backup"`     // 覆盖/删除前备份为 .bak.<时间戳>（默认 true）
 	Delete    *bool         `yaml:"delete"`     // 远端已删除的文件本地是否也删除（默认 false 保留）
 	Protect   []string      `yaml:"protect"`    // 本地保护清单（相对 local_path，支持目录前缀），永不覆盖/删除
+	Exclude   []string      `yaml:"exclude"`    // 同步排除清单（相对仓库/local_path，支持目录前缀与 * ? 通配符），命中项不下载/不覆盖/不删除
 	Timeout   time.Duration `yaml:"timeout"`    // 单次 API/下载请求超时
 }
 

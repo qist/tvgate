@@ -3,14 +3,16 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/qist/tvgate/config/load"
-	"github.com/qist/tvgate/logger"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/qist/tvgate/config/load"
+	"github.com/qist/tvgate/logger"
 
 	"github.com/qist/tvgate/config"
 	"github.com/qist/tvgate/updater"
@@ -20,7 +22,7 @@ import (
 // syncFieldOrder 控制保存到 YAML 时字段的固定顺序
 var syncFieldOrder = []string{
 	"name", "enabled", "type", "host", "repo", "branch", "token",
-	"interval", "repo_path", "local_path", "only_php", "backup", "delete", "timeout",
+	"interval", "repo_path", "local_path", "only_php", "backup", "delete", "protect", "exclude", "timeout",
 }
 
 // handleSyncConfig 处理仓库同步配置获取请求（返回仓库列表）
@@ -48,6 +50,7 @@ func (h *ConfigHandler) handleSyncConfig(w http.ResponseWriter, r *http.Request)
 			"backup":     boolOr(s.Backup, true),
 			"delete":     boolOr(s.Delete, false),
 			"protect":    s.Protect,
+			"exclude":    s.Exclude,
 			"timeout":    formatDuration(s.Timeout),
 		})
 	}
@@ -107,6 +110,13 @@ func (h *ConfigHandler) handleSyncConfigSave(w http.ResponseWriter, r *http.Requ
 	oldSync := config.Cfg.Sync
 	config.CfgMu.RUnlock()
 	entries = resolveSyncTokens(entries, oldSync)
+
+	// 绝对 local_path 必须通过安全校验（与 PHP docroot 同一套规则），
+	// 防止通过保存接口把同步目标指到 /、/etc、/root、.ssh 等敏感目录。
+	if err := validateSyncLocalPaths(entries); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// 读取配置文件（yaml.Node 保留注释与格式）
 	configPath := *config.ConfigFilePath
@@ -182,6 +192,9 @@ func replaceSyncConfigNode(node *yaml.Node, entries []map[string]interface{}) er
 		if v, ok := e["protect"].([]interface{}); ok {
 			updateStringArrayField(item, "protect", v)
 		}
+		if v, ok := e["exclude"].([]interface{}); ok {
+			updateStringArrayField(item, "exclude", v)
+		}
 		seq.Content = append(seq.Content, item)
 	}
 
@@ -196,6 +209,23 @@ func replaceSyncConfigNode(node *yaml.Node, entries []map[string]interface{}) er
 	// 不存在则创建
 	keyNode := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "sync"}
 	root.Content = append(root.Content, keyNode, seq)
+	return nil
+}
+
+// validateSyncLocalPaths 校验同步目标的绝对路径：沿用 PHP docroot 的安全规则
+// （拒绝 /、系统/敏感目录、隐藏目录、配置/程序所在目录，并解析符号链接）。
+// 相对路径锚定 php docroot，由 sync 引擎做穿越校验，这里不处理。
+func validateSyncLocalPaths(entries []map[string]interface{}) error {
+	for _, e := range entries {
+		lp, _ := e["local_path"].(string)
+		lp = strings.TrimSpace(lp)
+		if lp == "" || !filepath.IsAbs(lp) {
+			continue
+		}
+		if err := config.ValidateDocRoot(lp); err != nil {
+			return fmt.Errorf("local_path 不安全（%s）：%v", lp, err)
+		}
+	}
 	return nil
 }
 
@@ -255,6 +285,14 @@ func applySyncConfigFields(sync *config.SyncConfig, m map[string]interface{}) {
 			}
 		}
 	}
+	if v, ok := m["exclude"].([]interface{}); ok {
+		sync.Exclude = make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				sync.Exclude = append(sync.Exclude, s)
+			}
+		}
+	}
 }
 
 // boolOr 返回 *bool 指向的值，nil 时返回默认值
@@ -263,6 +301,77 @@ func boolOr(b *bool, def bool) bool {
 		return def
 	}
 	return *b
+}
+
+// SyncRunFunc 手动触发一次同步的回调，由 server/main 注入（web 不能直接 import sync，
+// 否则 sync → web（PHP 语法校验）会形成循环依赖）。
+var SyncRunFunc func(index int) (string, error)
+
+// handleSyncRun 处理「立即同步」请求：按已保存配置的仓库下标触发一次同步。
+// 请求体：{"index":0,"repo":"owner/repo","branch":"main"}；repo/branch 用于防止
+// 前端未保存的增删导致下标错位，与实际配置不一致时拒绝执行。
+func (h *ConfigHandler) handleSyncRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	var req struct {
+		Index  *int   `json:"index"`
+		Repo   string `json:"repo"`
+		Branch string `json:"branch"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Index == nil {
+		http.Error(w, "解析JSON失败或缺少 index", http.StatusBadRequest)
+		return
+	}
+	index := *req.Index
+
+	config.CfgMu.RLock()
+	entryCount := len(config.Cfg.Sync)
+	var entry config.SyncConfig
+	if index >= 0 && index < entryCount {
+		entry = config.Cfg.Sync[index]
+	}
+	config.CfgMu.RUnlock()
+
+	if index < 0 || index >= entryCount {
+		http.Error(w, "仓库不存在，请刷新页面后重试", http.StatusBadRequest)
+		return
+	}
+	if !entry.Enabled {
+		http.Error(w, "仓库未启用，请先勾选启用并保存", http.StatusBadRequest)
+		return
+	}
+	if req.Repo != "" && (entry.Repo != req.Repo || (req.Branch != "" && entry.Branch != req.Branch)) {
+		http.Error(w, "配置已变化，请先保存后再同步", http.StatusConflict)
+		return
+	}
+	if SyncRunFunc == nil {
+		http.Error(w, "手动同步不可用", http.StatusServiceUnavailable)
+		return
+	}
+
+	msg, err := SyncRunFunc(index)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "error",
+			"message": err.Error(),
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "success",
+		"message": msg,
+	})
 }
 
 // handleSyncBranches 获取指定仓库的分支列表（供前端下拉选择）。

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -273,5 +274,161 @@ func TestManagerLoopStops(t *testing.T) {
 		// 已停止 ✓
 	case <-time.After(3 * time.Second):
 		t.Fatal("loop did not stop after cancel (管理器残留 bug)")
+	}
+}
+
+// TestSyncExclude 排除清单：命中项不下载、不覆盖、不删除，并从 manifest 移除；
+// 取消排除后可以恢复正常同步。
+func TestSyncExclude(t *testing.T) {
+	root := t.TempDir()
+	localRoot := filepath.Join(root, "tvbox")
+	os.MkdirAll(localRoot, 0755)
+
+	fc := newFakeClient(map[string]string{
+		"a.php":         "<?php echo 1;",
+		"skip/keep.txt": "K",
+		"cache/x.bin":   "X",
+		"note.tmp":      "T",
+	})
+	sm := newTestManager(localRoot, fc, true)
+	sm.cfg.Exclude = []string{"skip/", "cache/*", "*.tmp"}
+
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"skip/keep.txt", "cache/x.bin", "note.tmp"} {
+		if _, err := os.Stat(filepath.Join(localRoot, p)); !os.IsNotExist(err) {
+			t.Fatalf("%s 应被排除，实际存在（err=%v）", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "a.php")); err != nil {
+		t.Fatalf("a.php 应同步存在: %v", err)
+	}
+	m := LoadManifest(localRoot)
+	for _, p := range []string{"skip/keep.txt", "cache/x.bin", "note.tmp"} {
+		if _, ok := m.Files[p]; ok {
+			t.Fatalf("排除项不应写入 manifest: %s", p)
+		}
+	}
+	if _, ok := m.Files["a.php"]; !ok {
+		t.Fatalf("a.php 应写入 manifest")
+	}
+
+	// 排除目录里用户自建的文件，delete=true 时也不能被删除
+	localSkip := filepath.Join(localRoot, "cache", "x.bin")
+	os.MkdirAll(filepath.Dir(localSkip), 0755)
+	if err := os.WriteFile(localSkip, []byte("local"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(localSkip); err != nil || string(b) != "local" {
+		t.Fatalf("排除项被误删/改动: %q, %v", b, err)
+	}
+
+	// 取消排除 → 恢复下载（此前未跟踪）
+	sm.cfg.Exclude = nil
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(localRoot, "skip/keep.txt")); err != nil || string(b) != "K" {
+		t.Fatalf("取消排除后 skip/keep.txt = %q, %v", b, err)
+	}
+}
+
+// TestTriggerNow 手动触发：按配置下标找到管理器并执行一次同步。
+func TestTriggerNow(t *testing.T) {
+	root := t.TempDir()
+	localRoot := filepath.Join(root, "tvbox")
+	os.MkdirAll(localRoot, 0755)
+
+	fc := newFakeClient(map[string]string{"a.txt": "v1"})
+	sm := newTestManager(localRoot, fc, true)
+	sm.entryIndex = 3
+
+	managerMu.Lock()
+	old := managers
+	managers = []*SyncManager{sm}
+	managerMu.Unlock()
+	defer func() {
+		managerMu.Lock()
+		managers = old
+		managerMu.Unlock()
+	}()
+
+	msg, err := TriggerNow(3)
+	if err != nil {
+		t.Fatalf("TriggerNow(3): %v", err)
+	}
+	if msg == "" {
+		t.Fatal("TriggerNow 返回空摘要")
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "a.txt")); err != nil {
+		t.Fatalf("手动同步未落盘: %v", err)
+	}
+	if _, err := TriggerNow(0); err == nil {
+		t.Fatal("未启用/不存在的下标应返回错误")
+	}
+}
+
+// TestResolveLocalRoot 本地目标解析：相对路径锚定 docroot 且防穿越，绝对路径直用。
+func TestResolveLocalRoot(t *testing.T) {
+	cases := []struct {
+		localPath string
+		docRoot   string
+		want      string
+		wantErr   bool
+	}{
+		{"tvbox", "/data/www", "/data/www/tvbox", false},
+		{".", "/data/www", "/data/www", false},
+		{"", "/data/www", "/data/www", false},
+		{"../etc", "/data/www", "", true},
+		{"/opt/nginx/conf/waf", "", "/opt/nginx/conf/waf", false},
+		{"/", "/data/www", "", true},
+		{"/etc", "", "", true},
+		{"/etc/nginx", "", "", true},
+		{"/root/data", "", "", true},
+		{"/opt/.ssh/data", "", "", true},
+		{"tvbox", "", "", true},
+	}
+	for _, c := range cases {
+		got, err := resolveLocalRoot(c.localPath, c.docRoot)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("resolveLocalRoot(%q, %q) 期望报错，得到 %q", c.localPath, c.docRoot, got)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("resolveLocalRoot(%q, %q) = %q, %v，want %q", c.localPath, c.docRoot, got, err, c.want)
+		}
+	}
+}
+
+// TestPreflightAbsoluteRootSymlink 创建前预检：父目录软链指向普通目录允许，
+// 指向系统敏感目录（/etc）必须拒绝。
+func TestPreflightAbsoluteRootSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("符号链接语义按 Unix 校验")
+	}
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("创建软链失败: %v", err)
+	}
+	if err := preflightAbsoluteRoot(filepath.Join(link, "waf")); err != nil {
+		t.Fatalf("指向普通目录的软链不应拒绝: %v", err)
+	}
+	bad := filepath.Join(base, "bad")
+	if err := os.Symlink("/etc", bad); err != nil {
+		t.Skipf("创建软链失败: %v", err)
+	}
+	if err := preflightAbsoluteRoot(filepath.Join(bad, "waf")); err == nil {
+		t.Fatal("指向 /etc 的软链应被拒绝")
 	}
 }

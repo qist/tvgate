@@ -23,11 +23,13 @@ import (
 
 // SyncManager 仓库同步管理器（单向：仓库 → 本地）。
 type SyncManager struct {
-	cfg       *config.SyncConfig
-	githubCfg config.GithubConfig
-	client    RepoClient
-	localRoot string
-	cancel    context.CancelFunc
+	cfg        *config.SyncConfig
+	githubCfg  config.GithubConfig
+	client     RepoClient
+	localRoot  string
+	cancel     context.CancelFunc
+	entryIndex int          // 在 config.Cfg.Sync 中的下标，供手动同步定位
+	runMu      gosync.Mutex // 串行化定时与手动同步，避免并发写同一目录
 }
 
 // archiveThreshold 变更文件数超过该值时改用整仓归档下载（1 次请求），避免逐文件拉取触发 API 限流
@@ -59,7 +61,7 @@ func Start(c *config.Config) {
 		if !entry.Enabled {
 			continue
 		}
-		sm := newManager(entry, c.Github)
+		sm := newManager(entry, c.Github, i)
 		if sm == nil {
 			continue
 		}
@@ -74,6 +76,31 @@ func Start(c *config.Config) {
 	}
 }
 
+// TriggerNow 手动触发指定条目（config.Cfg.Sync 下标）立即同步一次，返回摘要。
+// 由 Web「立即同步」按钮调用；与定时循环共用 runMu 串行执行。
+func TriggerNow(index int) (string, error) {
+	managerMu.Lock()
+	var m *SyncManager
+	for _, x := range managers {
+		if x.entryIndex == index {
+			m = x
+			break
+		}
+	}
+	managerMu.Unlock()
+
+	if m == nil {
+		return "", fmt.Errorf("仓库未启用或不存在，请先保存并启用配置")
+	}
+	ctx, cancel := context.WithTimeout(config.ServerCtx, 15*time.Minute)
+	defer cancel()
+	start := time.Now()
+	if err := m.syncOnce(ctx); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("同步完成（%s）", time.Since(start).Round(time.Millisecond)), nil
+}
+
 // syncLabel 生成仓库标识（有 name 时用 name + repo@branch）
 func syncLabel(s *config.SyncConfig) string {
 	if s.Name != "" {
@@ -82,29 +109,105 @@ func syncLabel(s *config.SyncConfig) string {
 	return fmt.Sprintf("%s@%s", s.Repo, s.Branch)
 }
 
-func newManager(entry *config.SyncConfig, githubCfg config.GithubConfig) *SyncManager {
-	docRoot := php.ResolvedDocRoot()
+// resolveLocalRoot 解析同步目标目录：
+//   - 相对路径以 php docroot 为锚点，必须落在 docroot 内（防 ../ 穿越）
+//   - 绝对路径直接使用（如 /opt/nginx/conf/waf），仅拒绝根目录 "/"
+func resolveLocalRoot(localPath, docRoot string) (string, error) {
+	lp := strings.TrimSpace(localPath)
+	if lp == "" || lp == "." {
+		if docRoot == "" {
+			return "", fmt.Errorf("php docroot 为空")
+		}
+		return filepath.Clean(docRoot), nil
+	}
+	if filepath.IsAbs(lp) {
+		root := filepath.Clean(lp)
+		// 绝对路径允许写任意业务目录，但必须沿用项目对 PHP docroot 的同一套
+		// 安全规则：拒绝 /、系统/敏感目录（/etc、/usr、/proc、/root 等）、
+		// 隐藏目录（.ssh/.git/.gnupg）、配置文件与程序本体所在的祖先目录。
+		if err := config.ValidateDocRoot(root); err != nil {
+			return "", fmt.Errorf("local_path 不安全: %v", err)
+		}
+		return root, nil
+	}
 	if docRoot == "" {
-		logger.LogPrintf("❌ [sync] php docroot 为空，跳过同步 %s", syncLabel(entry))
+		return "", fmt.Errorf("php docroot 为空，无法解析相对 local_path")
+	}
+	root := filepath.Join(docRoot, lp)
+	if root != docRoot && !strings.HasPrefix(root, docRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("local_path 不在 docroot 内: %s", localPath)
+	}
+	return root, nil
+}
+
+// preflightAbsoluteRoot 在 MkdirAll 之前校验绝对 local_path 最近已存在祖先的真实路径，
+// 防止父目录软链把创建/写入引到系统敏感目录。
+func preflightAbsoluteRoot(root string) error {
+	probe := root
+	for {
+		if _, err := os.Lstat(probe); err == nil {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	realProbe, err := filepath.EvalSymlinks(probe)
+	if err != nil {
+		return fmt.Errorf("解析路径失败: %v", err)
+	}
+	// 祖先已到磁盘根目录：剩余层级都是待创建的普通目录，无需校验根本身
+	if filepath.Dir(realProbe) == realProbe {
 		return nil
 	}
-	localRoot := docRoot
-	if entry.LocalPath != "" && entry.LocalPath != "." {
-		localRoot = filepath.Join(docRoot, entry.LocalPath)
+	if err := config.ValidateDocRoot(realProbe); err != nil {
+		return fmt.Errorf("父目录 %s 不安全: %v", realProbe, err)
 	}
-	// 防穿越：解析后必须仍以 docroot 为前缀
-	if localRoot != docRoot && !strings.HasPrefix(localRoot, docRoot+string(filepath.Separator)) {
-		logger.LogPrintf("❌ [sync] local_path 不在 docroot 内: %s", entry.LocalPath)
+	return nil
+}
+
+func newManager(entry *config.SyncConfig, githubCfg config.GithubConfig, index int) *SyncManager {
+	docRoot := php.ResolvedDocRoot()
+	localRoot, err := resolveLocalRoot(entry.LocalPath, docRoot)
+	if err != nil {
+		logger.LogPrintf("❌ [sync] %v，跳过同步 %s", err, syncLabel(entry))
 		return nil
+	}
+	// 绝对路径在创建目录前先校验「最近已存在祖先」的真实位置：
+	// 若某一级父目录是软链且指向 /etc、/root 等敏感目录，直接拒绝，
+	// 避免 MkdirAll 先在敏感位置建出目录（创建后再校验只能事后发现）。
+	if filepath.IsAbs(entry.LocalPath) {
+		if err := preflightAbsoluteRoot(localRoot); err != nil {
+			logger.LogPrintf("❌ [sync] local_path 不安全: %v", err)
+			return nil
+		}
 	}
 	if err := os.MkdirAll(localRoot, 0755); err != nil {
 		logger.LogPrintf("❌ [sync] 创建目标目录失败: %v", err)
 		return nil
 	}
+	// 绝对路径再校验一次符号链接解析后的真实目录：防止 local_path 的某一级
+	// 软链指向 /etc、/root 等敏感位置（路径不存在时 EvalSymlinks 会失败，
+	// 此时上面的字符串校验已覆盖；目录创建成功后再解析即可拿到真实路径）。
+	if filepath.IsAbs(entry.LocalPath) {
+		real, err := filepath.EvalSymlinks(localRoot)
+		if err != nil {
+			logger.LogPrintf("❌ [sync] 解析目标目录失败: %v", err)
+			return nil
+		}
+		if err := config.ValidateDocRoot(real); err != nil {
+			logger.LogPrintf("❌ [sync] local_path 解析后不安全: %v", err)
+			return nil
+		}
+		localRoot = real
+	}
 	sm := &SyncManager{
-		cfg:       entry,
-		githubCfg: githubCfg,
-		localRoot: filepath.Clean(localRoot),
+		cfg:        entry,
+		githubCfg:  githubCfg,
+		localRoot:  filepath.Clean(localRoot),
+		entryIndex: index,
 	}
 	switch entry.Type {
 	case "gitlab":
@@ -172,6 +275,9 @@ func (s *SyncManager) loop(ctx context.Context) {
 
 // syncOnce 执行一次完整同步（见 doc/sync-dev.md §6.2）。
 func (s *SyncManager) syncOnce(ctx context.Context) error {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+
 	cfg := s.cfg
 
 	// 读本地 manifest
@@ -195,11 +301,16 @@ func (s *SyncManager) syncOnce(ctx context.Context) error {
 		logger.LogPrintf("⚠️ [sync] %s 增量树拉取失败(%v)，降级整仓归档", syncLabel(cfg), err)
 		return s.syncFromArchive(ctx, manifest)
 	}
-	// 2. 过滤 only_php + protect 保护清单（永不覆盖、永不删除）
+	// 2. 过滤 only_php + protect 保护清单（永不覆盖、永不删除）+ exclude 排除清单（完全跳过）
 	remoteFiles := map[string]string{}
 	protected := 0
+	excluded := 0
 	for _, n := range remote {
 		if cfg.OnlyPHP && !isPHPFile(n.Path) {
+			continue
+		}
+		if isExcluded(cfg.Exclude, n.Path) {
+			excluded++
 			continue
 		}
 		if isProtected(cfg.Protect, n.Path) {
@@ -207,6 +318,16 @@ func (s *SyncManager) syncOnce(ctx context.Context) error {
 			continue
 		}
 		remoteFiles[n.Path] = n.SHA
+	}
+	// 已排除的文件从 manifest 移除：不再跟踪，避免 delete=true 时被当成
+	// “远端已删除”而在本地删掉；日后取消排除会重新全量下载。
+	if len(cfg.Exclude) > 0 {
+		for path := range manifest.Files {
+			if isExcluded(cfg.Exclude, path) {
+				delete(manifest.Files, path)
+				excluded++
+			}
+		}
 	}
 
 	// 4. 计算差异
@@ -219,6 +340,10 @@ func (s *SyncManager) syncOnce(ctx context.Context) error {
 	if cfg.Delete != nil && *cfg.Delete {
 		for path := range manifest.Files {
 			if _, ok := remoteFiles[path]; !ok {
+				if isExcluded(cfg.Exclude, path) {
+					excluded++
+					continue
+				}
 				if isProtected(cfg.Protect, path) {
 					protected++
 					continue
@@ -293,9 +418,9 @@ func (s *SyncManager) syncOnce(ctx context.Context) error {
 
 	// 8. 日志
 	skipped := len(remoteFiles) - len(toUpdate)
-	logger.LogPrintf("📦 [sync] %s 增量完成: %d 更新 / %d 新增 / %d 删除 / %d 跳过 / %d 保护 / %d 孤立文件",
+	logger.LogPrintf("📦 [sync] %s 增量完成: %d 更新 / %d 新增 / %d 删除 / %d 跳过 / %d 保护 / %d 排除 / %d 孤立文件",
 		syncLabel(cfg),
-		result.Updated, result.Added, result.Deleted, skipped, protected, len(isolated))
+		result.Updated, result.Added, result.Deleted, skipped, protected, excluded, len(isolated))
 	for _, p := range isolated {
 		logger.LogPrintf("ℹ️ [sync]   孤立文件(本地私有，未同步): %s", p)
 	}
@@ -323,8 +448,13 @@ func (s *SyncManager) syncFromArchive(ctx context.Context, manifest *Manifest) e
 	// 构建远端文件表（本地计算 git blob sha，无需 tree API）
 	remoteFiles := map[string]string{}
 	protected := 0
+	excluded := 0
 	for path, content := range files {
 		if cfg.OnlyPHP && !isPHPFile(path) {
+			continue
+		}
+		if isExcluded(cfg.Exclude, path) {
+			excluded++
 			continue
 		}
 		if isProtected(cfg.Protect, path) {
@@ -332,6 +462,15 @@ func (s *SyncManager) syncFromArchive(ctx context.Context, manifest *Manifest) e
 			continue
 		}
 		remoteFiles[path] = computeGitBlobSHA(content)
+	}
+	// 排除项不再跟踪（同增量模式）
+	if len(cfg.Exclude) > 0 {
+		for path := range manifest.Files {
+			if isExcluded(cfg.Exclude, path) {
+				delete(manifest.Files, path)
+				excluded++
+			}
+		}
 	}
 
 	// 计算差异
@@ -344,6 +483,10 @@ func (s *SyncManager) syncFromArchive(ctx context.Context, manifest *Manifest) e
 	if cfg.Delete != nil && *cfg.Delete {
 		for path := range manifest.Files {
 			if _, ok := remoteFiles[path]; !ok {
+				if isExcluded(cfg.Exclude, path) {
+					excluded++
+					continue
+				}
 				if isProtected(cfg.Protect, path) {
 					protected++
 					continue
@@ -384,9 +527,9 @@ func (s *SyncManager) syncFromArchive(ctx context.Context, manifest *Manifest) e
 	}
 
 	skipped := len(remoteFiles) - len(toUpdate)
-	logger.LogPrintf("📦 [sync] %s 归档同步完成(%s): %d 更新 / %d 新增 / %d 删除 / %d 跳过 / %d 保护 / %d 孤立文件",
+	logger.LogPrintf("📦 [sync] %s 归档同步完成(%s): %d 更新 / %d 新增 / %d 删除 / %d 跳过 / %d 保护 / %d 排除 / %d 孤立文件",
 		syncLabel(cfg), time.Since(start).Round(time.Millisecond),
-		result.Updated, result.Added, result.Deleted, skipped, protected, len(isolated))
+		result.Updated, result.Added, result.Deleted, skipped, protected, excluded, len(isolated))
 	for _, p := range isolated {
 		logger.LogPrintf("ℹ️ [sync]   孤立文件(本地私有，未同步): %s", p)
 	}
@@ -423,6 +566,10 @@ func (s *SyncManager) isolatedFiles(remoteFiles map[string]string) []string {
 		}
 		rel = filepath.ToSlash(rel)
 		if isProtected(s.cfg.Protect, rel) {
+			return nil
+		}
+		// 排除项本来就不参与同步，不算“孤立文件”，避免日志噪音
+		if isExcluded(s.cfg.Exclude, rel) {
 			return nil
 		}
 		if _, ok := remoteFiles[rel]; !ok {

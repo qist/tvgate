@@ -20,6 +20,7 @@ import (
 	"github.com/qist/tvgate/php"
 	"github.com/qist/tvgate/player"
 	"github.com/qist/tvgate/publisher"
+	tvsync "github.com/qist/tvgate/sync"
 	httpclient "github.com/qist/tvgate/utils/http"
 	tsync "github.com/qist/tvgate/utils/sync"
 	"github.com/qist/tvgate/web"
@@ -303,6 +304,8 @@ func RegisterMux(addr string, cfg *config.Config) *http.ServeMux {
 
 // web 管理
 func RegisterMonitorWebMux(mux *http.ServeMux, cfg *config.Config) {
+	// 手动同步入口：web 通过回调调用 sync.TriggerNow（避免 web ↔ sync 循环依赖）
+	web.SyncRunFunc = tvsync.TriggerNow
 	if cfg.Web.Enabled {
 		webConfig := web.WebConfig{
 			Username: cfg.Web.Username,

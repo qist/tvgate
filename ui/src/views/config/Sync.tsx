@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import { Play, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AsyncActionButton } from "@/components/config/async-action-button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -95,6 +95,21 @@ export function SyncPage() {
   const removeProtect = (i: number, pi: number) =>
     onChange(i, { protect: entries[i].protect.filter((_, j) => j !== pi) });
 
+  const addExclude = (i: number) => onChange(i, { exclude: [...(entries[i].exclude || []), ""] });
+  const setExclude = (i: number, pi: number, v: string) =>
+    onChange(i, { exclude: entries[i].exclude.map((p, j) => (j === pi ? v : p)) });
+  const removeExclude = (i: number, pi: number) =>
+    onChange(i, { exclude: entries[i].exclude.filter((_, j) => j !== pi) });
+
+  const runSync = async (i: number, e: SyncEntry) => {
+    try {
+      const msg = await api.syncNow({ index: i, repo: e.repo.trim(), branch: e.branch.trim() });
+      notify("ok", msg);
+    } catch (err) {
+      notify("err", "同步失败: " + (err as Error).message);
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     const clean = entries
@@ -114,6 +129,7 @@ export function SyncPage() {
         backup: e.backup !== false,
         delete: !!e.delete,
         protect: (e.protect || []).filter((p) => p.trim() !== ""),
+        exclude: (e.exclude || []).filter((p) => p.trim() !== ""),
       }))
       .filter((e) => e.repo !== "");
     // 允许保存空列表：删掉最后一个仓库后需要能把 sync: [] 落盘（后端按空列表停止同步）
@@ -158,9 +174,21 @@ export function SyncPage() {
               <span className="font-semibold">
                 仓库 {i + 1}：{e.name || e.repo || "(未命名)"}
               </span>
-              <Button size="sm" variant="ghost" onClick={() => askDelete(i)}>
-                <Trash2 className="h-4 w-4" /> 删除
-              </Button>
+              <div className="flex items-center gap-1">
+                <AsyncActionButton
+                  size="sm"
+                  variant="outline"
+                  busyText="同步中…"
+                  disabled={!e.enabled || !e.repo}
+                  title={e.enabled ? "使用已保存配置立即同步一次" : "请先启用并保存该仓库"}
+                  action={() => runSync(i, e)}
+                >
+                  <Play className="mr-1 h-4 w-4" /> 立即同步
+                </AsyncActionButton>
+                <Button size="sm" variant="ghost" onClick={() => askDelete(i)}>
+                  <Trash2 className="h-4 w-4" /> 删除
+                </Button>
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 p-3 md:grid-cols-2">
               <Field label="名称（可选标识）">
@@ -213,7 +241,8 @@ export function SyncPage() {
                 <Input value={e.repo_path} onChange={(ev) => onChange(i, { repo_path: ev.target.value })} placeholder="例如: .（仓库根）" />
               </Field>
               <Field label="本地目标（local_path）">
-                <Input value={e.local_path} onChange={(ev) => onChange(i, { local_path: ev.target.value })} placeholder="例如: tvbox（docroot/tvbox）" />
+                <Input value={e.local_path} onChange={(ev) => onChange(i, { local_path: ev.target.value })} placeholder="例如: tvbox（docroot/tvbox）或 /opt/nginx/conf/waf" />
+                <p className="mt-1 text-xs text-muted-foreground">相对路径锚定 php docroot；绝对路径需通过安全校验（禁止 /、/etc、/root、隐藏目录等），并解析符号链接。</p>
               </Field>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2 md:col-span-2">
                 <Check label="仅同步 PHP 文件" checked={!!e.only_php} onChange={(v) => onChange(i, { only_php: v })} />
@@ -236,6 +265,25 @@ export function SyncPage() {
                   <Plus className="mr-1 h-4 w-4" /> 添加保护路径
                 </Button>
                 <p className="text-xs text-muted-foreground">相对 local_path 的路径列表，支持目录前缀。设备私有文件（如 tv.txt）或整个目录（private/）加入后同步永不覆盖、永不删除。</p>
+              </div>
+              <div className="space-y-1 md:col-span-2">
+                <Label className="text-xs text-muted-foreground">排除清单（exclude，命中项不同步）</Label>
+                <div className="space-y-1.5">
+                  {(e.exclude || []).map((p, pi) => (
+                    <div key={pi} className="flex gap-1.5">
+                      <Input value={p} onChange={(ev) => setExclude(i, pi, ev.target.value)} placeholder="例如 vendor/ 或 *.tmp 或 cache/*" />
+                      <Button size="icon" variant="ghost" className="h-9 w-9 shrink-0" onClick={() => removeExclude(i, pi)}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <Button size="sm" variant="outline" onClick={() => addExclude(i)}>
+                  <Plus className="mr-1 h-4 w-4" /> 添加排除路径
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  命中文件/目录不会下载、覆盖或删除，也不写入同步记录。支持目录前缀（vendor/，含子目录）与通配符（*.tmp、cache/*）；路径相对同步内容根（与 local_path 下结构一致）。
+                </p>
               </div>
             </div>
           </CardContent>

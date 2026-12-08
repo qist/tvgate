@@ -2,7 +2,7 @@
 
 TVGate 内置仓库同步模块：将 **GitHub / GitLab / Gitee 仓库**的内容**单向**同步到本地 `docroot` 子目录（如 `tvbox`），一处维护、多端（安卓 / Windows / Linux）自动拉取，无 git 依赖（Go HTTP 直连 API）。`sync` 为多仓库列表，每个 `enabled` 条目独立同步循环、独立 manifest；条目需使用互不相同的 `local_path`。
 
-主要特性：基于 `git blob sha` 的增量对比（只拉变更）、变更多 / 首次同步时整仓归档降级、`protect` 本地保护清单（永不覆盖 / 删除）、覆盖前 PHP 语法校验与覆盖 / 删除前 `.bak` 备份、路径穿越防护、孤立文件报告，并可在 Web 编辑器（`/web/sync-editor`）可视化增删多仓库。
+主要特性：基于 `git blob sha` 的增量对比（只拉变更）、变更多 / 首次同步时整仓归档降级、`protect` 本地保护清单（永不覆盖 / 删除）、`exclude` 同步排除清单（命中文件/目录完全跳过）、覆盖前 PHP 语法校验与覆盖 / 删除前 `.bak` 备份、路径穿越防护、孤立文件报告，并可在 Web 编辑器（`/web/sync-editor`）可视化增删多仓库、手动「立即同步」。
 
 ## 配置段
 
@@ -17,11 +17,12 @@ sync:
     token: ""              # PAT（GitHub: ghp_xxx；GitLab: glpat_xxx；Gitee: 私人令牌），公开仓库可留空
     interval: 60s          # 轮询间隔（最小 10s）
     repo_path: .           # 仓库内源子目录（"." = 仓库根）
-    local_path: tvbox      # 本地目标：以 php docroot 为锚点；"." = docroot 根，"tvbox" = docroot/tvbox
+    local_path: tvbox      # 本地目标：相对路径锚定 php docroot；也可写绝对路径（如 /opt/nginx/conf/waf）
     only_php: false        # 是否只同步 .php/.phtml/.php3/.php4/.inc（混合内容默认 false 全量）
     backup: true           # 覆盖/删除前备份为 .bak.<时间戳>
     delete: false          # 远端已删除的文件，本地是否也删除（false 则保留）
     protect: []            # 本地保护清单（相对 local_path，支持目录前缀）：永不覆盖、永不删除
+    exclude: []            # 同步排除清单（相对同步内容根，支持目录前缀与 * ? 通配符）：完全跳过
     timeout: 15s           # 单次 API/下载请求超时
 ```
 
@@ -38,11 +39,12 @@ sync:
 | `token` | string | 空 | 访问令牌 PAT，公开仓库可留空 |
 | `interval` | duration | `60s` | 轮询间隔，最小 10s |
 | `repo_path` | string | 空 | 仓库内源子目录，`.` 表示仓库根 |
-| `local_path` | string | `tvbox` | 本地目标目录，以 php docroot 为锚点：`.` = docroot 根，`tvbox` = docroot/tvbox |
+| `local_path` | string | `tvbox` | 本地目标目录：相对路径以 php docroot 为锚点（`.` = docroot 根，`tvbox` = docroot/tvbox）；绝对路径直接使用（如 `/opt/nginx/conf/waf`） |
 | `only_php` | bool | `false` | 是否只同步 PHP 文件（`.php` / `.phtml` / `.php3` / `.php4` / `.inc`） |
 | `backup` | bool | `true` | 覆盖 / 删除本地文件前备份为 `.bak.<时间戳>` |
 | `delete` | bool | `false` | 远端已删除的文件，本地是否也删除 |
 | `protect` | string 列表 | 空 | 本地保护清单（相对 `local_path`，支持目录前缀），永不覆盖、永不删除 |
+| `exclude` | string 列表 | 空 | 同步排除清单（相对同步内容根，支持目录前缀与 `*` / `?` 通配符），命中文件/目录不下载、不覆盖、不删除，也不写入 manifest |
 | `timeout` | duration | `15s` | 单次 API / 下载请求超时 |
 
 ## 示例
@@ -90,8 +92,11 @@ sync:
 - **增量对比**：基于 `git blob sha` 对比，只拉变更（新 / 改），未变化跳过
 - **整仓归档降级**：变更多 / 首次同步时下载整仓 tar.gz（公开仓库走 codeload 直连，不占 `api.github.com` 未认证 60 次/小时限额），本地计算 git blob sha 对比；增量树 API 限流时自动降级归档
 - **安全**：覆盖前 `simplePHPCheck` 校验 PHP 语法；`.bak.<时间戳>` 备份；路径穿越防护；归档解压防穿越
-- **孤立文件报告**：每次同步列出"本地有、远端无"的文件（跳过 protect / `.bak` / 隐藏文件），供核对设备私有文件
-- **Web 编辑器**：登录后台 `/web/sync-editor` 可视化增删多仓库（含 protect 清单）
+- **孤立文件报告**：每次同步列出"本地有、远端无"的文件（跳过 protect / exclude / `.bak` / 隐藏文件），供核对设备私有文件
+- **排除清单（exclude）**：命中文件/目录完全跳过（不下载、不覆盖、不删除），并从 manifest 移除；支持目录前缀（`vendor/`）与通配符（`*.tmp`、`cache/*`），适合远程仓库里存在但本机不需要的内容
+- **路径安全**：相对 `local_path` 必须落在 php docroot 内；绝对 `local_path`（如 `/opt/nginx/conf/waf`）沿用 docroot 的安全规则——拒绝 `/`、`/etc`、`/usr`、`/root` 等系统/敏感目录、隐藏目录（`.ssh`/`.git`）以及配置文件/程序本体所在目录，并在创建前后解析符号链接；每个写入文件还会再次做符号链接归位校验，防止目录软链把内容带出同步目录
+- **手动同步**：Web 同步页每个仓库右侧「立即同步」按钮，按已保存配置立即执行一次（接口 `POST /api/sync/run`），与定时循环串行执行
+- **Web 编辑器**：登录后台 `/web/sync-editor` 可视化增删多仓库（含 protect / exclude 清单、立即同步）
 
 ### token 掩码保存
 
