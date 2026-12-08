@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -276,5 +277,29 @@ func TestReplaceSyncAllowedRootsNode(t *testing.T) {
 	}
 	if strings.Count(string(out), "sync_allowed_roots:") != 1 {
 		t.Fatalf("sync_allowed_roots 键重复:\n%s", out)
+	}
+}
+
+// TestTrustedConfigFilePath 配置文件路径只来自启动参数：空值拒绝、相对路径转绝对、绝对路径原样。
+func TestTrustedConfigFilePath(t *testing.T) {
+	old := *config.ConfigFilePath
+	t.Cleanup(func() { *config.ConfigFilePath = old })
+
+	*config.ConfigFilePath = ""
+	if _, err := trustedConfigFilePath(); err == nil {
+		t.Fatal("空配置路径应报错")
+	}
+
+	*config.ConfigFilePath = "relative/config.yaml"
+	p, err := trustedConfigFilePath()
+	if err != nil || !filepath.IsAbs(p) {
+		t.Fatalf("相对路径应转为绝对路径: %q, %v", p, err)
+	}
+
+	abs := filepath.Join(t.TempDir(), "config.yaml")
+	*config.ConfigFilePath = abs
+	p, err = trustedConfigFilePath()
+	if err != nil || p != abs {
+		t.Fatalf("绝对路径应保持不变: %q, %v", p, err)
 	}
 }

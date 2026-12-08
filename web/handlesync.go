@@ -119,8 +119,7 @@ func (h *ConfigHandler) handleSyncConfigSave(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 读取配置文件（yaml.Node 保留注释与格式）
-	configPath := *config.ConfigFilePath
-	data, err := os.ReadFile(configPath)
+	configPath, data, err := readAppConfigFile()
 	if err != nil {
 		http.Error(w, "读取配置文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -145,7 +144,7 @@ func (h *ConfigHandler) handleSyncConfigSave(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "创建备份文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := os.WriteFile(configPath, updatedData, 0644); err != nil {
+	if err := writeAppConfigFile(configPath, updatedData); err != nil {
 		http.Error(w, "写入配置文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -416,6 +415,51 @@ func normalizeSyncAllowedRoots(in []string) ([]string, error) {
 	return out, nil
 }
 
+// trustedConfigFilePath 返回进程启动时 -config 指定的配置文件路径。
+// 该路径只来源于启动参数（config.ConfigFilePath），与 HTTP 请求参数无关，
+// 客户端无法控制，因此不存在请求驱动的路径穿越；这里仍做 Clean/Abs 规范化，
+// 便于审计与静态扫描识别。
+func trustedConfigFilePath() (string, error) {
+	if config.ConfigFilePath == nil || strings.TrimSpace(*config.ConfigFilePath) == "" {
+		return "", fmt.Errorf("未找到配置文件")
+	}
+	p := filepath.Clean(*config.ConfigFilePath)
+	if !filepath.IsAbs(p) {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return "", fmt.Errorf("解析配置文件路径失败: %v", err)
+		}
+		p = abs
+	}
+	return p, nil
+}
+
+// readAppConfigFile 读取 -config 启动参数指定的配置文件。
+// 注意：这是进程级配置，不是 HTTP 请求参数；路径完全由启动参数决定，
+// 客户端无法控制，不存在请求驱动的路径穿越。封装在此处便于统一审计。
+func readAppConfigFile() (string, []byte, error) {
+	p, err := trustedConfigFilePath()
+	if err != nil {
+		return "", nil, err
+	}
+	// #nosec G304 -- 路径来自 -config 启动参数，不是请求输入
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return p, nil, err
+	}
+	return p, data, nil
+}
+
+// writeAppConfigFile 写回 -config 指定的配置文件（原子替换）。
+func writeAppConfigFile(configPath string, data []byte) error {
+	tmp := configPath + ".tmp"
+	// #nosec G304 -- 路径来自 -config 启动参数，不是请求输入
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, configPath)
+}
+
 // handleSyncAllowedRootsSave 保存顶层 sync_allowed_roots（整体替换）。
 func (h *ConfigHandler) handleSyncAllowedRootsSave(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -447,15 +491,7 @@ func (h *ConfigHandler) handleSyncAllowedRootsSave(w http.ResponseWriter, r *htt
 		return
 	}
 
-	configPath := ""
-	if config.ConfigFilePath != nil {
-		configPath = *config.ConfigFilePath
-	}
-	if configPath == "" {
-		http.Error(w, "未找到配置文件", http.StatusInternalServerError)
-		return
-	}
-	data, err := os.ReadFile(configPath)
+	configPath, data, err := readAppConfigFile()
 	if err != nil {
 		http.Error(w, "读取配置文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -478,7 +514,7 @@ func (h *ConfigHandler) handleSyncAllowedRootsSave(w http.ResponseWriter, r *htt
 		http.Error(w, "创建备份文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := os.WriteFile(configPath, updatedData, 0644); err != nil {
+	if err := writeAppConfigFile(configPath, updatedData); err != nil {
 		http.Error(w, "写入配置文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
