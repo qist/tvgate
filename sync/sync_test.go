@@ -378,23 +378,27 @@ func TestResolveLocalRoot(t *testing.T) {
 	cases := []struct {
 		localPath string
 		docRoot   string
+		allowed   []string
 		want      string
 		wantErr   bool
 	}{
-		{"tvbox", "/data/www", "/data/www/tvbox", false},
-		{".", "/data/www", "/data/www", false},
-		{"", "/data/www", "/data/www", false},
-		{"../etc", "/data/www", "", true},
-		{"/opt/nginx/conf/waf", "", "/opt/nginx/conf/waf", false},
-		{"/", "/data/www", "", true},
-		{"/etc", "", "", true},
-		{"/etc/nginx", "", "", true},
-		{"/root/data", "", "", true},
-		{"/opt/.ssh/data", "", "", true},
-		{"tvbox", "", "", true},
+		{"tvbox", "/data/www", nil, "/data/www/tvbox", false},
+		{".", "/data/www", nil, "/data/www", false},
+		{"", "/data/www", nil, "/data/www", false},
+		{"../etc", "/data/www", nil, "", true},
+		{"/opt/nginx/conf/waf", "", nil, "/opt/nginx/conf/waf", false},
+		{"/", "/data/www", nil, "", true},
+		{"/etc", "", nil, "", true},
+		{"/etc/nginx", "", nil, "", true},
+		{"/root/data", "", nil, "", true},
+		{"/opt/.ssh/data", "", nil, "", true},
+		{"/usr/share/nginx/html/x", "", nil, "", true},
+		{"/usr/share/nginx/html/x", "", []string{"/usr/share/nginx/html"}, "/usr/share/nginx/html/x", false},
+		{"/etc/nginx", "", []string{"/etc"}, "", true},
+		{"tvbox", "", nil, "", true},
 	}
 	for _, c := range cases {
-		got, err := resolveLocalRoot(c.localPath, c.docRoot)
+		got, err := resolveLocalRoot(c.localPath, c.docRoot, c.allowed)
 		if c.wantErr {
 			if err == nil {
 				t.Errorf("resolveLocalRoot(%q, %q) 期望报错，得到 %q", c.localPath, c.docRoot, got)

@@ -70,6 +70,126 @@ func ResolveDocRoot(raw string) string {
 	return filepath.Clean(p)
 }
 
+// syncRootHardDeny 即使显式加入 sync_allowed_roots 也禁止的目录：
+// 这些位置的写入/覆盖可能直接影响系统、凭据或内核接口。
+var syncRootHardDeny = []string{
+	"/etc", "/root", "/boot", "/dev", "/proc", "/sys", "/run",
+	"/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
+	"/var/lib", "/var/run", "/var/spool",
+}
+
+// ValidateSyncRoot 校验同步目标绝对路径（sync local_path）。
+// 默认沿用 ValidateDocRoot 的完整规则；若路径位于 allowedRoots 之下，则跳过
+// “/usr、/opt”这类宽泛的系统目录限制（合法 web 根目录常见于
+// /usr/share/nginx/html），但仍拒绝磁盘根、syncRootHardDeny、隐藏目录、
+// 配置文件/程序目录，并解析符号链接防止绕过。
+func ValidateSyncRoot(raw string, allowedRoots []string) error {
+	p := ResolveDocRoot(raw)
+	if p == "" {
+		return fmt.Errorf("同步目标目录不能为空")
+	}
+	allowed := underAllowedRoot(p, allowedRoots)
+	if err := checkSyncRootPath(p, allowed); err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		if real != p {
+			if err := checkSyncRootPath(real, underAllowedRoot(real, allowedRoots)); err != nil {
+				return fmt.Errorf("%v（符号链接实际指向 %s）", err, real)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("无法解析同步目标路径: %v", err)
+	}
+	return nil
+}
+
+// ValidateSyncRootAncestor 只校验同步目标“最近已存在祖先”的真实路径是否命中
+// 硬禁区（/etc、/root、/proc 等），用于 MkdirAll 之前防止软链把目录建到系统位置。
+// 宽泛的 /usr、/opt 等限制不在此处生效（最终目标仍由 ValidateSyncRoot 校验）。
+func ValidateSyncRootAncestor(p string) error {
+	return checkSyncHardDeny(p)
+}
+
+// underAllowedRoot 判断 p 是否位于 allowedRoots 任一根目录之下。
+func underAllowedRoot(p string, roots []string) bool {
+	clean := filepath.Clean(p)
+	for _, r := range roots {
+		rr := ResolveDocRoot(r)
+		if rr == "" {
+			continue
+		}
+		if clean == rr || strings.HasPrefix(clean, rr+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkSyncRootPath 同步目标路径检查；allowed=true 时跳过宽泛系统目录黑名单。
+func checkSyncRootPath(p string, allowed bool) error {
+	if err := checkSyncHardDeny(p); err != nil {
+		return err
+	}
+	cfgDir := configDir()
+	exempt := underConfigDir(p, cfgDir)
+	hiddenScan := p
+	if exempt {
+		if rel, err := filepath.Rel(cfgDir, p); err == nil {
+			hiddenScan = rel
+		}
+	}
+	if seg := firstHiddenSegment(hiddenScan); seg != "" {
+		return fmt.Errorf("同步目标不能包含隐藏目录 %q: %s", seg, p)
+	}
+	if !allowed {
+		return checkDocRootPath(p)
+	}
+	// 已显式放行：跳过 docRootDeny* 宽泛黑名单，但保底校验关键文件目录
+	var protected []string
+	if ConfigFilePath != nil && *ConfigFilePath != "" {
+		protected = append(protected, *ConfigFilePath)
+	}
+	if exe, err := os.Executable(); err == nil {
+		protected = append(protected, exe)
+	}
+	for _, f := range protected {
+		if f == "" {
+			continue
+		}
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			continue
+		}
+		if isSameOrAncestorDir(p, abs) {
+			return fmt.Errorf("同步目标不能包含关键文件 %s: %s", abs, p)
+		}
+	}
+	return nil
+}
+
+// checkSyncHardDeny 拒绝根目录与 syncRootHardDeny 子目录。
+func checkSyncHardDeny(p string) error {
+	clean := filepath.Clean(p)
+	vol := filepath.VolumeName(clean)
+	root := vol + string(os.PathSeparator)
+	if clean == root || clean == vol || strings.Trim(clean, `/\`) == "" {
+		return fmt.Errorf("同步目标不能是磁盘根目录: %s", p)
+	}
+	lower := strings.ToLower(filepath.ToSlash(clean))
+	noVol := lower
+	if vol != "" {
+		noVol = strings.TrimPrefix(lower, strings.ToLower(filepath.ToSlash(vol)))
+	}
+	for _, d := range syncRootHardDeny {
+		if lower == d || strings.HasPrefix(lower, d+"/") ||
+			noVol == d || strings.HasPrefix(noVol, d+"/") {
+			return fmt.Errorf("同步目标不能位于系统/敏感目录 %s: %s", d, p)
+		}
+	}
+	return nil
+}
+
 // ValidateDocRoot 校验 docroot 是否可作为 PHP 脚本根目录。
 //
 // 拒绝以下情况（防止把 / 或系统目录设为 docroot 后，通过 PHP 脚本的

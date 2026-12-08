@@ -216,13 +216,16 @@ func replaceSyncConfigNode(node *yaml.Node, entries []map[string]interface{}) er
 // （拒绝 /、系统/敏感目录、隐藏目录、配置/程序所在目录，并解析符号链接）。
 // 相对路径锚定 php docroot，由 sync 引擎做穿越校验，这里不处理。
 func validateSyncLocalPaths(entries []map[string]interface{}) error {
+	config.CfgMu.RLock()
+	roots := append([]string(nil), config.Cfg.SyncAllowedRoots...)
+	config.CfgMu.RUnlock()
 	for _, e := range entries {
 		lp, _ := e["local_path"].(string)
 		lp = strings.TrimSpace(lp)
 		if lp == "" || !filepath.IsAbs(lp) {
 			continue
 		}
-		if err := config.ValidateDocRoot(lp); err != nil {
+		if err := config.ValidateSyncRoot(lp, roots); err != nil {
 			return fmt.Errorf("local_path 不安全（%s）：%v", lp, err)
 		}
 	}

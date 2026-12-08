@@ -199,15 +199,26 @@ func TestHandleSyncConfigIncludesExclude(t *testing.T) {
 	}
 }
 
-// TestValidateSyncLocalPaths 绝对 local_path 复用 docroot 安全规则。
+// TestValidateSyncLocalPaths 绝对 local_path 复用 docroot 安全规则，
+// sync_allowed_roots 可额外放行合法 web 根。
 func TestValidateSyncLocalPaths(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("绝对路径规则按 Unix 校验")
 	}
+	config.CfgMu.Lock()
+	oldRoots := config.Cfg.SyncAllowedRoots
+	config.Cfg.SyncAllowedRoots = []string{"/usr/share/nginx/html"}
+	config.CfgMu.Unlock()
+	defer func() {
+		config.CfgMu.Lock()
+		config.Cfg.SyncAllowedRoots = oldRoots
+		config.CfgMu.Unlock()
+	}()
 	ok := []map[string]interface{}{
 		{"local_path": "tvbox"},
 		{},
 		{"local_path": "/opt/nginx/conf/waf"},
+		{"local_path": "/usr/share/nginx/html/yacd-meta"},
 	}
 	if err := validateSyncLocalPaths(ok); err != nil {
 		t.Fatalf("安全路径不应被拒绝: %v", err)

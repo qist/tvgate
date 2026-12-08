@@ -140,3 +140,37 @@ func TestValidateDocRootSymlinkEscape(t *testing.T) {
 		t.Fatalf("指向 /etc 的软链接应被拒绝")
 	}
 }
+
+// TestValidateSyncRoot 同步绝对路径：默认沿用 docroot 规则，sync_allowed_roots 可放行
+// 合法 web 根（/usr/share/nginx/html），但 /etc、/root、隐藏目录等硬禁区始终拒绝。
+func TestValidateSyncRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("路径规则按 Unix 校验")
+	}
+	dir := t.TempDir()
+	old := *ConfigFilePath
+	*ConfigFilePath = filepath.Join(dir, "config.yaml")
+	t.Cleanup(func() { *ConfigFilePath = old })
+
+	cases := []struct {
+		p     string
+		roots []string
+		ok    bool
+	}{
+		{"/usr/share/nginx/html/yacd-meta", nil, false},
+		{"/usr/share/nginx/html/yacd-meta", []string{"/usr/share/nginx/html"}, true},
+		{"/etc/nginx", []string{"/etc"}, false},
+		{"/root/data", []string{"/root"}, false},
+		{"/", []string{"/"}, false},
+		{"/usr/share/nginx/html/.ssh", []string{"/usr/share/nginx/html"}, false},
+	}
+	for _, c := range cases {
+		err := ValidateSyncRoot(c.p, c.roots)
+		if c.ok && err != nil {
+			t.Errorf("ValidateSyncRoot(%q, %v) 应通过，实际拒绝: %v", c.p, c.roots, err)
+		}
+		if !c.ok && err == nil {
+			t.Errorf("ValidateSyncRoot(%q, %v) 应拒绝，实际通过", c.p, c.roots)
+		}
+	}
+}

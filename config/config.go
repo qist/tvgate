@@ -89,6 +89,11 @@ type Config struct {
 	// 仓库同步（支持多仓库，每个条目独立同步到各自 local_path）
 	Sync []SyncConfig `yaml:"sync"`
 
+	// 同步绝对 local_path 额外放行的根目录（如 /usr/share/nginx/html）。
+	// 默认绝对路径沿用 PHP docroot 安全规则，/usr 等系统目录会被拒绝；
+	// 管理员在此显式放行后允许写入其下目录（仍拒绝 /、/etc、/root 等硬禁区）。
+	SyncAllowedRoots []string `yaml:"sync_allowed_roots"`
+
 	// 定时任务（扁平列表，按 group 分组展示，Cron 表达式调度执行命令：系统 shell 或 php:// 内嵌 phpgo 脚本）
 	Tasks []TaskConfig `yaml:"tasks"`
 

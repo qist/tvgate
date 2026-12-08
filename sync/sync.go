@@ -61,7 +61,7 @@ func Start(c *config.Config) {
 		if !entry.Enabled {
 			continue
 		}
-		sm := newManager(entry, c.Github, i)
+		sm := newManager(entry, c.Github, i, c.SyncAllowedRoots)
 		if sm == nil {
 			continue
 		}
@@ -111,8 +111,9 @@ func syncLabel(s *config.SyncConfig) string {
 
 // resolveLocalRoot 解析同步目标目录：
 //   - 相对路径以 php docroot 为锚点，必须落在 docroot 内（防 ../ 穿越）
-//   - 绝对路径直接使用（如 /opt/nginx/conf/waf），仅拒绝根目录 "/"
-func resolveLocalRoot(localPath, docRoot string) (string, error) {
+//   - 绝对路径直接使用（如 /opt/nginx/conf/waf、/usr/share/nginx/html/x），
+//     默认沿用 docroot 安全规则；allowedRoots 中的目录前缀可额外放行
+func resolveLocalRoot(localPath, docRoot string, allowedRoots []string) (string, error) {
 	lp := strings.TrimSpace(localPath)
 	if lp == "" || lp == "." {
 		if docRoot == "" {
@@ -125,7 +126,8 @@ func resolveLocalRoot(localPath, docRoot string) (string, error) {
 		// 绝对路径允许写任意业务目录，但必须沿用项目对 PHP docroot 的同一套
 		// 安全规则：拒绝 /、系统/敏感目录（/etc、/usr、/proc、/root 等）、
 		// 隐藏目录（.ssh/.git/.gnupg）、配置文件与程序本体所在的祖先目录。
-		if err := config.ValidateDocRoot(root); err != nil {
+		// /usr/share/nginx/html 这类合法 web 根可通过 sync_allowed_roots 放行。
+		if err := config.ValidateSyncRoot(root, allowedRoots); err != nil {
 			return "", fmt.Errorf("local_path 不安全: %v", err)
 		}
 		return root, nil
@@ -162,15 +164,15 @@ func preflightAbsoluteRoot(root string) error {
 	if filepath.Dir(realProbe) == realProbe {
 		return nil
 	}
-	if err := config.ValidateDocRoot(realProbe); err != nil {
+	if err := config.ValidateSyncRootAncestor(realProbe); err != nil {
 		return fmt.Errorf("父目录 %s 不安全: %v", realProbe, err)
 	}
 	return nil
 }
 
-func newManager(entry *config.SyncConfig, githubCfg config.GithubConfig, index int) *SyncManager {
+func newManager(entry *config.SyncConfig, githubCfg config.GithubConfig, index int, allowedRoots []string) *SyncManager {
 	docRoot := php.ResolvedDocRoot()
-	localRoot, err := resolveLocalRoot(entry.LocalPath, docRoot)
+	localRoot, err := resolveLocalRoot(entry.LocalPath, docRoot, allowedRoots)
 	if err != nil {
 		logger.LogPrintf("❌ [sync] %v，跳过同步 %s", err, syncLabel(entry))
 		return nil
@@ -197,7 +199,7 @@ func newManager(entry *config.SyncConfig, githubCfg config.GithubConfig, index i
 			logger.LogPrintf("❌ [sync] 解析目标目录失败: %v", err)
 			return nil
 		}
-		if err := config.ValidateDocRoot(real); err != nil {
+		if err := config.ValidateSyncRoot(real, allowedRoots); err != nil {
 			logger.LogPrintf("❌ [sync] local_path 解析后不安全: %v", err)
 			return nil
 		}

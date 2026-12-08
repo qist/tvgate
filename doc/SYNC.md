@@ -4,6 +4,20 @@ TVGate 内置仓库同步模块：将 **GitHub / GitLab / Gitee 仓库**的内�
 
 主要特性：基于 `git blob sha` 的增量对比（只拉变更）、变更多 / 首次同步时整仓归档降级、`protect` 本地保护清单（永不覆盖 / 删除）、`exclude` 同步排除清单（命中文件/目录完全跳过）、覆盖前 PHP 语法校验与覆盖 / 删除前 `.bak` 备份、路径穿越防护、孤立文件报告，并可在 Web 编辑器（`/web/sync-editor`）可视化增删多仓库、手动「立即同步」。
 
+## 绝对路径与放行根目录
+
+`local_path` 使用绝对路径时默认沿用 PHP docroot 的安全规则，`/usr`、`/var` 等系统目录会被拒绝。
+若同步目标是 nginx 默认 web 根这类合法目录，可在配置顶层用 `sync_allowed_roots` 显式放行：
+
+```yaml
+sync_allowed_roots:
+  - /usr/share/nginx/html
+```
+
+放行只解除 `/usr`、`/opt` 这类宽泛限制；磁盘根 `/`、`/etc`、`/root`、`/proc`、`/sys`、
+隐藏目录（`.ssh`/`.git`）以及配置文件/程序本体所在目录仍然禁止。路径创建前后都会解析
+符号链接，写入每个文件时还会再次校验真实路径不逃出同步目录。
+
 ## 配置段
 
 ```yaml
