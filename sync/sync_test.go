@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -430,5 +431,35 @@ func TestPreflightAbsoluteRootSymlink(t *testing.T) {
 	}
 	if err := preflightAbsoluteRoot(filepath.Join(bad, "waf")); err == nil {
 		t.Fatal("指向 /etc 的软链应被拒绝")
+	}
+}
+
+// TestIsolatedFilesSkipsHiddenDirs 隐藏目录（.git 等）整体跳过，不逐个文件刷孤立日志。
+func TestIsolatedFilesSkipsHiddenDirs(t *testing.T) {
+	root := t.TempDir()
+	stub := newTestManager(root, newFakeClient(nil), false)
+	if err := os.MkdirAll(filepath.Join(root, ".git", "objects", "pack"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "objects", "pack", "p.pack"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "local.txt"), []byte("y"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := stub.isolatedFiles(map[string]string{})
+	for _, p := range got {
+		if strings.HasPrefix(p, ".git/") {
+			t.Fatalf(".git 下的文件不应出现在孤立列表: %s", p)
+		}
+	}
+	found := false
+	for _, p := range got {
+		if p == "local.txt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("普通本地文件应出现在孤立列表: %v", got)
 	}
 }

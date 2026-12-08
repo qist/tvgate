@@ -552,12 +552,19 @@ func computeGitBlobSHA(content []byte) string {
 func (s *SyncManager) isolatedFiles(remoteFiles map[string]string) []string {
 	var isolated []string
 	_ = filepath.WalkDir(s.localRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || path == s.localRoot {
+		if err != nil || path == s.localRoot {
 			return nil
 		}
 		name := d.Name()
-		// 跳过 manifest / 隐藏文件 / .bak 备份
+		// 跳过 manifest / 隐藏文件 / .bak 备份；隐藏目录整体跳过，
+		// 否则 .git 下的每个对象都会作为“孤立文件”打印一行日志。
 		if name == manifestName || strings.HasPrefix(name, ".") || strings.Contains(name, ".bak.") {
+			if d.IsDir() && strings.HasPrefix(name, ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(s.localRoot, path)
