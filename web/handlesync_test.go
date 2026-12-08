@@ -229,3 +229,52 @@ func TestValidateSyncLocalPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizeSyncAllowedRoots 放行根目录必须是绝对路径、去重、非硬禁区。
+func TestNormalizeSyncAllowedRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("绝对路径规则按 Unix 校验")
+	}
+	got, err := normalizeSyncAllowedRoots([]string{" /usr/share/nginx/html ", "/usr/share/nginx/html", "", "/apps/nginx/html"})
+	if err != nil {
+		t.Fatalf("安全路径不应报错: %v", err)
+	}
+	if len(got) != 2 || got[0] != "/usr/share/nginx/html" || got[1] != "/apps/nginx/html" {
+		t.Fatalf("规范化/去重结果错误: %v", got)
+	}
+	for _, p := range []string{"relative/path", "/", "/etc", "/root/data"} {
+		if _, err := normalizeSyncAllowedRoots([]string{p}); err == nil {
+			t.Errorf("放行根目录 %q 应被拒绝", p)
+		}
+	}
+}
+
+// TestReplaceSyncAllowedRootsNode 写入/覆盖顶层 sync_allowed_roots 且只保留一个键。
+func TestReplaceSyncAllowedRootsNode(t *testing.T) {
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte("server:\n  port: 8888\nsync: []\n"), &node); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceSyncAllowedRootsNode(&node, []string{"/usr/share/nginx/html"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceSyncAllowedRootsNode(&node, []string{"/usr/share/nginx/html", "/apps/nginx/html"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := yaml.Marshal(&node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Roots []string `yaml:"sync_allowed_roots"`
+	}
+	if err := yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatalf("重新解析失败: %v\n%s", err, out)
+	}
+	if len(cfg.Roots) != 2 || cfg.Roots[0] != "/usr/share/nginx/html" || cfg.Roots[1] != "/apps/nginx/html" {
+		t.Fatalf("放行根目录不匹配: %+v", cfg.Roots)
+	}
+	if strings.Count(string(out), "sync_allowed_roots:") != 1 {
+		t.Fatalf("sync_allowed_roots 键重复:\n%s", out)
+	}
+}

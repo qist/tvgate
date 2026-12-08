@@ -29,6 +29,7 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
 
 export function SyncPage() {
   const [entries, setEntries] = useState<SyncEntry[]>(() => [api.defaultEntry()]);
+  const [allowedRoots, setAllowedRoots] = useState<string[]>([]);
   const [note, setNote] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
   const [branches, setBranches] = useState<Record<number, string[]>>({});
   const [branchLoading, setBranchLoading] = useState<Record<number, boolean>>({});
@@ -42,7 +43,11 @@ export function SyncPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api.loadConfig();
+      const [data, roots] = await Promise.all([
+        api.loadConfig(),
+        api.loadAllowedRoots().catch(() => [] as string[]),
+      ]);
+      setAllowedRoots(roots);
       const list = Array.isArray(data) && data.length ? data.map((e) => ({ ...api.defaultEntry(), ...e })) : [api.defaultEntry()];
       setEntries(list);
       list.forEach((e, i) => {
@@ -144,6 +149,17 @@ export function SyncPage() {
     }
   };
 
+  const saveAllowedRoots = async () => {
+    try {
+      const clean = allowedRoots.map((p) => p.trim()).filter((p) => p !== "");
+      await api.saveAllowedRoots(clean);
+      notify("ok", "放行根目录已保存，同步模块将自动重启");
+      await load();
+    } catch (e) {
+      notify("err", "保存放行根目录失败: " + (e as Error).message);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -166,6 +182,45 @@ export function SyncPage() {
           {note.msg}
         </div>
       )}
+
+      <Card>
+        <CardContent className="space-y-2 p-3">
+          <div>
+            <Label className="text-xs text-muted-foreground">绝对路径放行根目录（sync_allowed_roots）</Label>
+            <p className="text-xs text-muted-foreground">
+              仅当仓库的 local_path 使用绝对路径且位于 /usr 等系统目录时需要，例如 /usr/share/nginx/html。
+              磁盘根 /、/etc、/root、/proc、隐藏目录等仍始终禁止。
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            {allowedRoots.map((p, i) => (
+              <div key={i} className="flex gap-1.5">
+                <Input
+                  value={p}
+                  onChange={(ev) => setAllowedRoots((list) => list.map((x, j) => (j === i ? ev.target.value : x)))}
+                  placeholder="/usr/share/nginx/html"
+                />
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-9 w-9 shrink-0"
+                  onClick={() => setAllowedRoots((list) => list.filter((_, j) => j !== i))}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => setAllowedRoots((list) => [...list, ""])}>
+              <Plus className="mr-1 h-4 w-4" /> 添加放行目录
+            </Button>
+            <AsyncActionButton size="sm" variant="outline" action={saveAllowedRoots} busyText="保存中…">
+              <Save className="mr-1 h-4 w-4" /> 保存放行目录
+            </AsyncActionButton>
+          </div>
+        </CardContent>
+      </Card>
 
       {entries.map((e, i) => (
         <Card key={i}>

@@ -14,6 +14,7 @@ sync_allowed_roots:
   - /usr/share/nginx/html
 ```
 
+Web 同步页顶部也提供「绝对路径放行根目录」编辑区（`GET/POST api/sync/roots`）。
 放行只解除 `/usr`、`/opt` 这类宽泛限制；磁盘根 `/`、`/etc`、`/root`、`/proc`、`/sys`、
 隐藏目录（`.ssh`/`.git`）以及配置文件/程序本体所在目录仍然禁止。路径创建前后都会解析
 符号链接，写入每个文件时还会再次校验真实路径不逃出同步目录。

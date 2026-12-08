@@ -377,6 +377,148 @@ func (h *ConfigHandler) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleSyncAllowedRoots 返回顶层 sync_allowed_roots（绝对 local_path 的放行根目录）。
+func (h *ConfigHandler) handleSyncAllowedRoots(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		return
+	}
+	config.CfgMu.RLock()
+	roots := append([]string(nil), config.Cfg.SyncAllowedRoots...)
+	config.CfgMu.RUnlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(roots)
+}
+
+// normalizeSyncAllowedRoots 校验并规范化放行根目录：
+// 必须是绝对路径、非根目录、不在 /etc、/root 等硬禁区。
+func normalizeSyncAllowedRoots(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("放行根目录必须是绝对路径: %s", p)
+		}
+		p = filepath.Clean(p)
+		if err := config.ValidateSyncRootAncestor(p); err != nil {
+			return nil, fmt.Errorf("放行根目录不安全（%s）：%v", p, err)
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// handleSyncAllowedRootsSave 保存顶层 sync_allowed_roots（整体替换）。
+func (h *ConfigHandler) handleSyncAllowedRootsSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "方法不允许", http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	var req struct {
+		Roots []string `json:"roots"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		// 兼容直接提交字符串数组
+		var arr []string
+		if err2 := json.Unmarshal(body, &arr); err2 != nil {
+			http.Error(w, "解析JSON失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.Roots = arr
+	}
+	roots, err := normalizeSyncAllowedRoots(req.Roots)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	configPath := ""
+	if config.ConfigFilePath != nil {
+		configPath = *config.ConfigFilePath
+	}
+	if configPath == "" {
+		http.Error(w, "未找到配置文件", http.StatusInternalServerError)
+		return
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		http.Error(w, "读取配置文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var fullNode yaml.Node
+	if err := yaml.Unmarshal(data, &fullNode); err != nil {
+		http.Error(w, "解析配置文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := replaceSyncAllowedRootsNode(&fullNode, roots); err != nil {
+		http.Error(w, "更新配置失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	updatedData, err := yaml.Marshal(&fullNode)
+	if err != nil {
+		http.Error(w, "序列化配置失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if _, err := backupConfigFile(configPath, updatedData); err != nil {
+		http.Error(w, "创建备份文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := os.WriteFile(configPath, updatedData, 0644); err != nil {
+		http.Error(w, "写入配置文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := load.LoadConfig(configPath); err != nil {
+		logger.LogPrintf("保存 sync_allowed_roots 后重载配置失败: %v", err)
+	}
+	config.CfgMu.Lock()
+	config.Cfg.SyncAllowedRoots = append([]string(nil), roots...)
+	config.CfgMu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "放行根目录已保存"})
+}
+
+// replaceSyncAllowedRootsNode 整体替换/创建顶层 sync_allowed_roots 节点。
+func replaceSyncAllowedRootsNode(node *yaml.Node, roots []string) error {
+	if node.Kind != yaml.DocumentNode || len(node.Content) == 0 {
+		return fmt.Errorf("无效的YAML文档节点")
+	}
+	root := node.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return fmt.Errorf("根节点不是映射节点")
+	}
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, p := range roots {
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: p})
+	}
+	for i := 0; i < len(root.Content); i += 2 {
+		if root.Content[i].Kind == yaml.ScalarNode && root.Content[i].Value == "sync_allowed_roots" {
+			root.Content[i+1] = seq
+			return nil
+		}
+	}
+	root.Content = append(root.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "sync_allowed_roots"},
+		seq,
+	)
+	return nil
+}
+
 // handleSyncBranches 获取指定仓库的分支列表（供前端下拉选择）。
 // token 为掩码占位时从已存配置解析真实 token（只读，不回显）。
 func (h *ConfigHandler) handleSyncBranches(w http.ResponseWriter, r *http.Request) {

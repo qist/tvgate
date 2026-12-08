@@ -70,6 +70,25 @@ export async function fetchBranches(input: { type?: string; host?: string; repo:
   return Array.isArray(data) ? data : [];
 }
 
+/** 读取顶层 sync_allowed_roots（绝对 local_path 的放行根目录）。 */
+export async function loadAllowedRoots(): Promise<string[]> {
+  const r = await fetch(`${base()}/roots`, { credentials: "same-origin" });
+  if (!r.ok) throw new Error(await r.text());
+  const data = await r.json();
+  return Array.isArray(data) ? data : [];
+}
+
+/** 保存顶层 sync_allowed_roots。 */
+export async function saveAllowedRoots(roots: string[]): Promise<void> {
+  const r = await fetch(`${base()}/roots/save`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ roots }),
+  });
+  if (!r.ok) throw new Error(await r.text());
+}
+
 export function defaultEntry(): SyncEntry {
   return {
     name: "",
