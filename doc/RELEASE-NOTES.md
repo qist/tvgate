@@ -155,3 +155,4 @@ TVGate-android-*.zip。
 - [x] GitHub Release 标题与正文已填写（取自「一」「二」精简版）
 - [x] 发布后抽查：Release 二进制（linux-64 包解压）实测 `-version` 输出 v3.4.11；
       `.dgst` 中 SHA2-256 与本地 `sha256sum` 一致（77de6b35…5216）
+- [x] 本地归档：`download/TVGate-3.4.11.7z`（22 平台，80M）、`download/tvgate-android-3.4.11.zip`（3 APK，38M），均已通过完整性校验
