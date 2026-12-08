@@ -11,7 +11,7 @@
 |---|---|
 | 应用 | TVGate（Android） |
 | 版本 | v3.4.11（versionName 与内嵌服务端一致） |
-| versionCode | 以 `tvgate-android` 仓库实际值为准（v3.4.10 为 18） |
+| versionCode | 以 `tvgate-android` 仓库实际值为准（v3.4.11 为 19） |
 | 日期 | 2026-12-08 |
 | 包名 | com.tvgate.app |
 | 适配 | Android 5.0 (API 21) 及以上；arm64-v8a / armeabi-v7a / x86_64 |
