@@ -3,11 +3,87 @@ package phpgo
 import (
 	"encoding/hex"
 	"net"
-	"net/url"
 	"strconv"
+	"strings"
 
 	pgdns "github.com/qist/tvgate/dns"
 )
+
+// phpRawURLEncode 对齐 PHP rawurlencode：仅保留 A-Za-z0-9-_.~，
+// 其余字节一律 %XX（大写）。Go 的 url.PathEscape 会保留 + / = : @ 等子分隔符，
+// 与 PHP 不一致（会导致签名参数被服务端判为鉴权错误）。
+func phpRawURLEncode(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) * 3)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&0x0f])
+	}
+	return b.String()
+}
+
+// phpRawURLDecode 对齐 PHP rawurldecode：解码 %XX，'+' 保持原样（不转空格），
+// 非法转义序列原样保留。
+func phpRawURLDecode(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if hi, ok := fromHexByte(s[i+1]); ok {
+				if lo, ok := fromHexByte(s[i+2]); ok {
+					b.WriteByte(hi<<4 | lo)
+					i += 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// phpURLEncode 对齐 PHP urlencode：空格转 '+'，保留 A-Za-z0-9-_.
+func phpURLEncode(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) * 3)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' {
+			b.WriteByte(c)
+			continue
+		}
+		if c == ' ' {
+			b.WriteByte('+')
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&0x0f])
+	}
+	return b.String()
+}
+
+func fromHexByte(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
 
 func init() {
 	// rawurlencode：RFC3986 编码（空格 -> %20）
@@ -15,18 +91,14 @@ func init() {
 		if len(a) == 0 {
 			return NewString(""), nil
 		}
-		return NewString(url.PathEscape(a[0].ToString())), nil
+		return NewString(phpRawURLEncode(a[0].ToString())), nil
 	}
 	// rawurldecode 对应（对称补充）
 	builtins["rawurldecode"] = func(e *Env, a []Value) (Value, error) {
 		if len(a) == 0 {
 			return NewString(""), nil
 		}
-		s, err := url.PathUnescape(a[0].ToString())
-		if err != nil {
-			return NewString(a[0].ToString()), nil
-		}
-		return NewString(s), nil
+		return NewString(phpRawURLDecode(a[0].ToString())), nil
 	}
 	// hex2bin：十六进制字符串 -> 二进制
 	builtins["hex2bin"] = func(e *Env, a []Value) (Value, error) {

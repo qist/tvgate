@@ -6,6 +6,7 @@ import (
 	mathrand "math/rand"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -480,7 +481,8 @@ func (e *Env) execStmt(st Stmt) (execResult, error) {
 		e.writeOutput(v.ToString())
 		return execResult{}, nil
 	case *ExitStmt:
-		e.exitLoc = true
+		// 先求值参数再置 exitLoc：否则参数里的函数调用会被 execBlock 的
+		// exitLoc 检查短路，函数体（含 echo）根本不执行。
 		if s.E != nil {
 			v, err := e.evalExpr(s.E)
 			if err != nil {
@@ -494,6 +496,7 @@ func (e *Env) execStmt(st Stmt) (execResult, error) {
 				e.writeOutput(v.ToString())
 			}
 		}
+		e.exitLoc = true
 		return execResult{flow: cfReturn}, nil
 	case *UnsetStmt:
 		for _, arg := range s.Args {
@@ -661,24 +664,9 @@ func (e *Env) execStmt(st Stmt) (execResult, error) {
 		}
 		return execResult{}, nil
 	case *PostIncStmt:
-		old, ok := e.vars[s.Name]
-		if !ok {
-			old = NewNull()
-		}
-		var nv Value
-		if s.IsDec {
-			nv = NewInt(old.ToInt() - 1)
-		} else {
-			nv = NewInt(old.ToInt() + 1)
-		}
-		// 别名变量（含 by-ref 形参）：$n++ / $n-- 写穿到引用目标
-		if ok && old.Kind == KindRef && old.Ref != nil {
-			old.Ref.assign(e, nv)
-			return execResult{val: deref(old)}, nil
-		}
-		e.vars[s.Name] = nv
-		e.globals[s.Name] = nv
-		return execResult{val: old}, nil
+		// 复用表达式自增逻辑：保证浮点/引用语义与 $i++ 表达式一致
+		_, err := e.evalIncDecExpr(&IncDecExpr{Target: &VarExpr{Name: s.Name}, IsDec: s.IsDec, Post: true})
+		return execResult{}, err
 	case *TryStmt:
 		return e.execTry(s)
 	case *ThrowStmt:
@@ -715,10 +703,10 @@ func (e *Env) execBlock(stmts []Stmt) (execResult, error) {
 
 // execNestedArrayAssign 处理 $arr[$k1][$k2]... = val
 func (e *Env) execNestedArrayAssign(s *NestedArrayAssignStmt) (execResult, error) {
-	// 取根变量
+	// 取根变量（解引用：根可能是 &$rows 这类引用）
 	var root Value
 	if v, ok := s.Base.(*VarExpr); ok {
-		root = e.vars[v.Name]
+		root, _ = e.evalVar(v.Name)
 		if root.Kind != KindArray {
 			root = NewArray()
 		}
@@ -745,10 +733,9 @@ func (e *Env) execNestedArrayAssign(s *NestedArrayAssignStmt) (execResult, error
 	}
 	// 递归设置
 	setNestedArray(&root, keys, val)
-	// 回写根变量
+	// 回写根变量（引用变量写穿到目标，不覆盖别名槽位）
 	if v, ok := s.Base.(*VarExpr); ok {
-		e.vars[v.Name] = root
-		e.globals[v.Name] = root
+		e.writeBackRootVar(v.Name, root)
 	}
 	return execResult{}, nil
 }
@@ -898,8 +885,9 @@ func (e *Env) execForeach(s *ForeachStmt) (execResult, error) {
 	for _, k := range arr.Keys {
 		v := arr.Arr[k]
 		if s.KeyVar != "" {
-			e.vars[s.KeyVar] = NewString(k)
-			e.globals[s.KeyVar] = NewString(k)
+			kv := ArrayKeyValue(k)
+			e.vars[s.KeyVar] = kv
+			e.globals[s.KeyVar] = kv
 		}
 		if s.ValByRef {
 			// foreach ($arr as &$v)：$v 绑定为元素引用，循环体内赋值写穿回数组
@@ -1239,27 +1227,36 @@ func (e *Env) evalExpr(x Expr) (Value, error) {
 		// 特殊处理：DateTime::createFromFormat
 		className := n.Class
 		method := n.Method
-		if strings.EqualFold(className, "DateTime") && strings.EqualFold(method, "createFromFormat") {
-			// DateTime::createFromFormat($format, $value)
-			// 简化实现：如果 $value 能匹配 $format 的基本模式，返回非 null
+		if (strings.EqualFold(className, "DateTime") || strings.EqualFold(className, "DateTimeImmutable")) && strings.EqualFold(method, "createFromFormat") {
+			// DateTime::createFromFormat($format, $value [, $timezone])：解析成功返回
+			// DateTime 对象，失败返回 false（PHP 语义，调用方普遍用 !== false 判断）。
 			if len(n.Args) >= 2 {
-				formatVal, _ := e.evalExpr(n.Args[0])
-				dateVal, _ := e.evalExpr(n.Args[1])
-				formatStr := formatVal.ToString()
-				dateStr := dateVal.ToString()
-				// 简单验证：Y-m-d 格式对应 YYYY-MM-DD
-				if formatStr == "Y-m-d" {
-					// 检查 YYYY-MM-DD 格式
-					if len(dateStr) == 10 && dateStr[4] == '-' && dateStr[7] == '-' {
-						return NewString(dateStr), nil
+				formatVal, err := e.evalExpr(n.Args[0])
+				if err != nil {
+					return formatVal, err
+				}
+				dateVal, err := e.evalExpr(n.Args[1])
+				if err != nil {
+					return dateVal, err
+				}
+				loc := effectiveLoc(e)
+				if len(n.Args) >= 3 {
+					if tzv, err := e.evalExpr(n.Args[2]); err == nil && tzv.Kind == KindObject && tzv.Object != nil {
+						if tzs, ok := tzv.Object.Properties["__tz"]; ok {
+							if l, err := time.LoadLocation(tzs.ToString()); err == nil {
+								loc = l
+							}
+						}
 					}
 				}
-				// 其它格式：非空就认为有效
-				if dateStr != "" {
-					return NewString(dateStr), nil
+				if ts, ok := phpDateTimeFromFormat(formatVal.ToString(), dateVal.ToString(), loc); ok {
+					obj := NewObject("DateTime")
+					obj.Object.SetProp("__ts", NewInt(ts))
+					obj.Object.SetProp("__tz", NewString(loc.String()))
+					return obj, nil
 				}
 			}
-			return NewNull(), nil
+			return NewBool(false), nil
 		}
 		// self::method() 或 static::method() — 调用当前类的方法
 		if className == "self" || className == "static" {
@@ -1323,6 +1320,8 @@ func (e *Env) evalExpr(x Expr) (Value, error) {
 		return e.evalExpr(n.Right)
 	case *AssignExpr:
 		return e.evalAssignExpr(n)
+	case *IncDecExpr:
+		return e.evalIncDecExpr(n)
 	case *InstanceOfExpr:
 		// instanceof 简化实现：检测左侧值是否为指定类的实例
 		v, err := e.evalExpr(n.Expr)
@@ -1435,6 +1434,20 @@ func (e *Env) evalExpr(x Expr) (Value, error) {
 		// 找不到则当字符串名（PHP 行为）
 		return NewString(n.Name), nil
 	case *NewExpr:
+		// 内置 DateTimeZone 类：保存时区名（new DateTimeZone('Asia/Shanghai')）
+		if strings.EqualFold(n.Class, "DateTimeZone") {
+			tz := "UTC"
+			if len(n.Args) > 0 {
+				v, err := e.evalExpr(n.Args[0])
+				if err != nil {
+					return v, err
+				}
+				tz = v.ToString()
+			}
+			obj := NewObject("DateTimeZone")
+			obj.Object.SetProp("__tz", NewString(tz))
+			return obj, nil
+		}
 		// 内置 DateTime 类：new DateTime($time) → 携带 __ts 的对象（见 class_datetime.go）
 		if strings.EqualFold(n.Class, "DateTime") {
 			arg := ""
@@ -1447,11 +1460,29 @@ func (e *Env) evalExpr(x Expr) (Value, error) {
 			}
 			obj := NewObject("DateTime")
 			loc := effectiveLoc(e)
-			if arg == "" {
-				// new DateTime() → now
+			if len(n.Args) > 1 {
+				if tzv, err := e.evalExpr(n.Args[1]); err == nil && tzv.Kind == KindObject && tzv.Object != nil {
+					if tzs, ok := tzv.Object.Properties["__tz"]; ok {
+						if l, err := time.LoadLocation(tzs.ToString()); err == nil {
+							loc = l
+						}
+					}
+				}
+			}
+			obj.Object.SetProp("__tz", NewString(loc.String()))
+			switch {
+			case arg == "" || strings.EqualFold(arg, "now"):
+				// new DateTime() / new DateTime('now') → now
 				obj.Object.SetProp("__ts", NewInt(time.Now().Unix()))
-			} else if t, ok := phpStrToTime(arg, loc); ok {
-				obj.Object.SetProp("__ts", NewInt(t.Unix()))
+			case strings.HasPrefix(arg, "@"):
+				// new DateTime('@1700000000') → Unix 时间戳
+				if ts, err := strconv.ParseInt(arg[1:], 10, 64); err == nil {
+					obj.Object.SetProp("__ts", NewInt(ts))
+				}
+			default:
+				if t, ok := phpStrToTime(arg, loc); ok {
+					obj.Object.SetProp("__ts", NewInt(t.Unix()))
+				}
 			}
 			// 解析失败：不带 __ts，后续方法返回 false（安全降级，见 class_datetime.go）
 			return obj, nil
@@ -1772,6 +1803,26 @@ func (e *Env) evalBinary(n *BinaryExpr) (Value, error) {
 			return NewBool(l.ToString() >= r.ToString()), nil
 		}
 		return NewBool(l.ToInt() >= r.ToInt()), nil
+	case "<=>":
+		// 太空船运算符：返回 -1/0/1
+		if l.Kind == KindString || r.Kind == KindString {
+			ls, rs := l.ToString(), r.ToString()
+			switch {
+			case ls < rs:
+				return NewInt(-1), nil
+			case ls > rs:
+				return NewInt(1), nil
+			}
+			return NewInt(0), nil
+		}
+		li, ri := l.ToInt(), r.ToInt()
+		switch {
+		case li < ri:
+			return NewInt(-1), nil
+		case li > ri:
+			return NewInt(1), nil
+		}
+		return NewInt(0), nil
 	// PHP 位运算语义：两操作数都是字符串时，按 ASCII 逐字节运算，
 	// 结果为长度较短的字符串；否则转为整数运算。
 	case "^", "^=":
@@ -1825,7 +1876,41 @@ func (e *Env) evalAssignExpr(n *AssignExpr) (Value, error) {
 	if err != nil {
 		return val, err
 	}
-	switch t := n.Target.(type) {
+	return e.assignToExpr(n.Target, val)
+}
+
+// evalIncDecExpr 求值表达式内的自增/自减，写回左值并返回旧值（后缀）或新值（前缀）。
+func (e *Env) evalIncDecExpr(n *IncDecExpr) (Value, error) {
+	old, err := e.evalExpr(n.Target)
+	if err != nil {
+		return old, err
+	}
+	var nv Value
+	if old.Kind == KindFloat {
+		if n.IsDec {
+			nv = NewFloat(old.ToFloat() - 1)
+		} else {
+			nv = NewFloat(old.ToFloat() + 1)
+		}
+	} else {
+		if n.IsDec {
+			nv = NewInt(old.ToInt() - 1)
+		} else {
+			nv = NewInt(old.ToInt() + 1)
+		}
+	}
+	if _, err := e.assignToExpr(n.Target, nv); err != nil {
+		return old, err
+	}
+	if n.Post {
+		return old, nil
+	}
+	return nv, nil
+}
+
+// assignToExpr 把 val 写入 target 指向的左值，返回写入的值。
+func (e *Env) assignToExpr(target Expr, val Value) (Value, error) {
+	switch t := target.(type) {
 	case *VarExpr:
 		// 别名写穿：$b = &$a; ($b = 5)
 		if old, ok := e.vars[t.Name]; ok && old.Kind == KindRef && old.Ref != nil {
@@ -1838,7 +1923,12 @@ func (e *Env) evalAssignExpr(n *AssignExpr) (Value, error) {
 	case *IndexExpr:
 		// $arr[$key] = val
 		if v, ok := t.Arr.(*VarExpr); ok {
-			arr := e.vars[v.Name]
+			// 用 evalVar 解引用：$arr 可能是 by-ref 形参/foreach 引用（KindRef），
+			// 直接取 e.vars 会把引用当成空数组覆盖掉调用方的数据。
+			arr, err := e.evalVar(v.Name)
+			if err != nil {
+				return val, err
+			}
 			if arr.Kind != KindArray {
 				arr = NewArray()
 			}
@@ -1871,6 +1961,22 @@ func (e *Env) evalAssignExpr(n *AssignExpr) (Value, error) {
 				return val, nil
 			}
 		}
+		// 嵌套下标赋值 $arr[$k1][$k2] = val / $states[$i]['done'] = true：
+		// 先改父数组，再把父数组递归写回它的左值（原先静默丢弃，导致
+		// 依赖 $states[$i]['host_idx']++ 的循环永远退不出去）。
+		parent, err := e.evalExpr(t.Arr)
+		if err != nil {
+			return val, err
+		}
+		if parent.Kind != KindArray {
+			parent = NewArray()
+		}
+		key, err := e.evalExpr(t.Key)
+		if err != nil {
+			return val, err
+		}
+		parent.ArraySet(key, val)
+		return e.assignToExpr(t.Arr, parent)
 	case *PropertyAccess:
 		// $this->prop = val 或 $obj->prop = val
 		recv, err := e.evalExpr(t.Receiver)

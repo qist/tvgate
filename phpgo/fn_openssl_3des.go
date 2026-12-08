@@ -6,6 +6,43 @@ import (
 	"fmt"
 )
 
+// tripleDES2Key 归一化两密钥 3DES（des-ede*）密钥：OpenSSL 取前 16 字节
+// （K1||K2），第三段用 K1 补齐成 24 字节交给 crypto/des。
+func tripleDES2Key(key []byte) ([]byte, error) {
+	if len(key) == 8 {
+		// OpenSSL 对不足 16 字节的 des-ede 密钥按零补齐（K2 全 0），K3=K1
+		k := make([]byte, 24)
+		copy(k, key)
+		copy(k[16:], key)
+		return k, nil
+	}
+	if len(key) < 16 {
+		return nil, fmt.Errorf("openssl: des-ede 密钥长度至少为 16 字节，实际 %d", len(key))
+	}
+	k := make([]byte, 24)
+	copy(k, key[:16])
+	copy(k[16:], key[:8])
+	return k, nil
+}
+
+// tripleDES3Key 归一化三密钥 3DES（des-ede3*）密钥：要求 24 字节；
+// 16 字节时按 K1||K2||K1 补齐（兼容部分客户端）。
+func tripleDES3Key(key []byte) ([]byte, error) {
+	switch len(key) {
+	case 24:
+		return key, nil
+	case 16:
+		k := make([]byte, 24)
+		copy(k, key)
+		copy(k[16:], key[:8])
+		return k, nil
+	case 8:
+		return tripleDES2Key(key)
+	default:
+		return nil, fmt.Errorf("openssl: des-ede3 密钥长度必须为 24 字节，实际 %d", len(key))
+	}
+}
+
 // opensslTripleDESECB 实现 3DES ECB 模式加解密
 // PHP 的 des-ede3 使用 24 字节密钥，ECB 模式，PKCS7 填充
 func opensslTripleDESECB(a []Value, data, key []byte, encrypt bool) (Value, error) {

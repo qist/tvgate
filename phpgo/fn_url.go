@@ -8,11 +8,7 @@ import (
 
 func init() {
 	builtins["rawurldecode"] = func(e *Env, a []Value) (Value, error) {
-		s, err := url.PathUnescape(a[0].ToString())
-		if err != nil {
-			return NewString(a[0].ToString()), nil
-		}
-		return NewString(s), nil
+		return NewString(phpRawURLDecode(a[0].ToString())), nil
 	}
 	builtins["urldecode"] = func(e *Env, a []Value) (Value, error) {
 		s, err := url.QueryUnescape(a[0].ToString())
@@ -35,29 +31,21 @@ func init() {
 			}
 		}
 		var parts []string
+		enc := phpURLEncode
+		if useRFC3986 {
+			enc = phpRawURLEncode
+		}
 		for _, k := range a[0].Keys {
 			v := a[0].Arr[k]
 			if v.Kind == KindArray {
 				for i, subK := range v.Keys {
-					encodedKey := url.QueryEscape(k + "[" + strconv.Itoa(i) + "]")
-					if useRFC3986 {
-						encodedKey = strings.ReplaceAll(encodedKey, "+", "%20")
-					}
-					encodedVal := url.QueryEscape(v.Arr[subK].ToString())
-					if useRFC3986 {
-						encodedVal = strings.ReplaceAll(encodedVal, "+", "%20")
-					}
+					encodedKey := enc(k + "[" + strconv.Itoa(i) + "]")
+					encodedVal := enc(v.Arr[subK].ToString())
 					parts = append(parts, encodedKey+"="+encodedVal)
 				}
 			} else {
-				encodedKey := url.QueryEscape(k)
-				if useRFC3986 {
-					encodedKey = strings.ReplaceAll(encodedKey, "+", "%20")
-				}
-				encodedVal := url.QueryEscape(v.ToString())
-				if useRFC3986 {
-					encodedVal = strings.ReplaceAll(encodedVal, "+", "%20")
-				}
+				encodedKey := enc(k)
+				encodedVal := enc(v.ToString())
 				parts = append(parts, encodedKey+"="+encodedVal)
 			}
 		}

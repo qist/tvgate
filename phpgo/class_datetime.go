@@ -53,6 +53,83 @@ func phpStrToTime(s string, loc *time.Location) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// phpFormatToGoLayout 把 PHP date()/DateTime::createFromFormat() 的格式串
+// 转成 Go time 布局。仅覆盖脚本常用占位符，未知字符原样保留。
+func phpFormatToGoLayout(format string) string {
+	var b strings.Builder
+	runes := []rune(format)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		if c == '\\' && i+1 < len(runes) {
+			i++
+			b.WriteRune(runes[i])
+			continue
+		}
+		switch c {
+		case 'Y':
+			b.WriteString("2006")
+		case 'y':
+			b.WriteString("06")
+		case 'm':
+			b.WriteString("01")
+		case 'n':
+			b.WriteString("1")
+		case 'd':
+			b.WriteString("02")
+		case 'j':
+			b.WriteString("2")
+		case 'H', 'G':
+			b.WriteString("15")
+		case 'h':
+			b.WriteString("03")
+		case 'g':
+			b.WriteString("3")
+		case 'i':
+			b.WriteString("04")
+		case 's':
+			b.WriteString("05")
+		case 'A':
+			b.WriteString("PM")
+		case 'a':
+			b.WriteString("pm")
+		case 'D':
+			b.WriteString("Mon")
+		case 'l':
+			b.WriteString("Monday")
+		case 'M':
+			b.WriteString("Jan")
+		case 'F':
+			b.WriteString("January")
+		case 'T', 'e':
+			b.WriteString("MST")
+		case 'v':
+			b.WriteString("000")
+		case 'U':
+			// Unix 时间戳由 phpDateTimeFromFormat 单独处理
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
+// phpDateTimeFromFormat 按 PHP 格式串解析时间，返回 Unix 时间戳。
+func phpDateTimeFromFormat(format, value string, loc *time.Location) (int64, bool) {
+	value = strings.TrimSpace(value)
+	if format == "U" {
+		ts, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return ts, true
+	}
+	t, err := time.ParseInLocation(phpFormatToGoLayout(format), value, loc)
+	if err != nil {
+		return 0, false
+	}
+	return t.Unix(), true
+}
+
 // phpDateTimeModify 解析 modify() 的相对时间表达式（如 "-8 hours"、"+1 day -2 hours"），
 // 返回新的 Unix 时间戳。支持 成对出现的 数字+单位（sec/min/hour/day/week/month/year）。
 func phpDateTimeModify(ts int64, expr string, loc *time.Location) (int64, bool) {
@@ -111,6 +188,12 @@ func (e *Env) dateTimeBuiltinMethod(recv Value, method string, args []Expr) (Val
 	}
 	ts := tsv.ToInt()
 	loc := effectiveLoc(e)
+	// setTimezone() 设置的时区优先于全局默认时区
+	if tzv, ok2 := recv.Object.Properties["__tz"]; ok2 {
+		if l, err := time.LoadLocation(tzv.ToString()); err == nil {
+			loc = l
+		}
+	}
 	switch strings.ToLower(method) {
 	case "format":
 		if len(vals) == 0 {
@@ -135,6 +218,25 @@ func (e *Env) dateTimeBuiltinMethod(recv Value, method string, args []Expr) (Val
 		}
 		recv.Object.SetProp("__ts", NewInt(vals[0].ToInt()))
 		return recv, true, nil
+	case "settimezone":
+		if len(vals) == 0 {
+			return NewBool(false), true, nil
+		}
+		if vals[0].Kind == KindObject && vals[0].Object != nil {
+			if tzv, ok2 := vals[0].Object.Properties["__tz"]; ok2 {
+				recv.Object.SetProp("__tz", tzv)
+			}
+		}
+		return recv, true, nil
+	case "gettimezone":
+		if tzv, ok2 := recv.Object.Properties["__tz"]; ok2 {
+			tz := NewObject("DateTimeZone")
+			tz.Object.SetProp("__tz", tzv)
+			return tz, true, nil
+		}
+		tz := NewObject("DateTimeZone")
+		tz.Object.SetProp("__tz", NewString(effectiveLoc(e).String()))
+		return tz, true, nil
 	}
 	return NewNull(), true, nil
 }

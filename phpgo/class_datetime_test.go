@@ -43,3 +43,22 @@ echo $d->format('YmdHis') . "\n";
 `)
 	expectContains(t, out, "20260905180000")
 }
+
+// TestDateTimeCreateFromFormatAndUnixts：createFromFormat 返回对象（失败返回 false），
+// new DateTime('@ts') + setTimezone 可用（migyy.php 的 sysdate / 毫秒时间转换依赖）。
+func TestDateTimeCreateFromFormatAndUnixts(t *testing.T) {
+	out := runPHP(t, `<?php
+date_default_timezone_set('Asia/Shanghai');
+$d = DateTime::createFromFormat('YmdHis', '20261208092845', new DateTimeZone('Asia/Shanghai'));
+echo $d->format('Y-m-d H:i:s') . "\n";
+$bad = DateTime::createFromFormat('YmdHis', '', new DateTimeZone('Asia/Shanghai'));
+echo ($bad === false ? 'false-ok' : 'false-bad') . "\n";
+$u = new DateTime('@1788000000');
+$u->setTimezone(new DateTimeZone('Asia/Shanghai'));
+echo $u->format('Y-m-d H:i:s') . "\n";
+`)
+	expectContains(t, out, "2026-12-08 09:28:45")
+	expectContains(t, out, "false-ok")
+	// 1788000000 UTC = 2026-08-29 18:40:00 +08:00
+	expectContains(t, out, "2026-08-29 18:40:00")
+}

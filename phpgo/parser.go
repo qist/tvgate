@@ -1044,7 +1044,7 @@ func (p *Parser) parseCompare() (Expr, error) {
 		left = &InstanceOfExpr{Expr: left, Class: className}
 		return left, nil
 	}
-	for p.at(tEqEq) || p.at(tEqEqEq) || p.at(tNotEq) || p.at(tNotEqEq) || p.at(tLT) || p.at(tGT) || p.at(tLE) || p.at(tGE) {
+	for p.at(tEqEq) || p.at(tEqEqEq) || p.at(tNotEq) || p.at(tNotEqEq) || p.at(tLT) || p.at(tGT) || p.at(tLE) || p.at(tGE) || p.at(tSpaceship) {
 		op := p.adv().Val
 		right, err := p.parseShift()
 		if err != nil {
@@ -1320,6 +1320,12 @@ func (p *Parser) parsePostfixFrom(e Expr) (Expr, error) {
 				class = c.Name
 			}
 			e = &SelfConstExpr{Class: class, Name: m.Val}
+			continue
+		}
+		if p.at(tPlusPlus) || p.at(tMinusMinus) {
+			// 后缀自增/自减：$i++ / $arr[$k]-- / $obj->prop++（返回旧值）
+			e = &IncDecExpr{Target: e, IsDec: p.at(tMinusMinus), Post: true}
+			p.adv()
 			continue
 		}
 		break
@@ -1598,13 +1604,26 @@ func (p *Parser) parseExprFromVar(name string) (Expr, error) {
 // ---------------------------------------------------------------------------
 
 // containsInterp 检查双引号字符串是否含 $var 或 {$var}
+// phpIdentStartByte / phpIdentPartByte 遵循 PHP 标识符的字节规则：
+// 首字节 [A-Za-z_\x80-\xff]，后续字节再加 [0-9]。
+// 中文等多字节字符的每个字节都 >=0x80，PHP 会把它们整体算进变量名
+// （例如 "$rp）" 里的 ） 属于变量名）。这里必须按字节全部吞掉，
+// 否则残余字节会形成非法 UTF-8，输出成乱码。
+func phpIdentStartByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+func phpIdentPartByte(c byte) bool {
+	return phpIdentStartByte(c) || (c >= '0' && c <= '9')
+}
+
 func containsInterp(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] == '\\' {
 			i++
 			continue
 		}
-		if s[i] == '$' && i+1 < len(s) && isIdentStart(s[i+1]) {
+		if s[i] == '$' && i+1 < len(s) && phpIdentStartByte(s[i+1]) {
 			return true
 		}
 		if s[i] == '{' && i+1 < len(s) && s[i+1] == '$' {
@@ -1674,13 +1693,13 @@ func parseInterpolatedStr(s string) Expr {
 			continue
 		}
 		// $var 简单插值
-		if s[i] == '$' && i+1 < len(s) && isIdentStart(s[i+1]) {
+		if s[i] == '$' && i+1 < len(s) && phpIdentStartByte(s[i+1]) {
 			if len(buf) > 0 {
 				parts = append(parts, string(buf))
 				buf = buf[:0]
 			}
 			j := i + 1
-			for j < len(s) && isIdentRune(s[j]) {
+			for j < len(s) && phpIdentPartByte(s[j]) {
 				j++
 			}
 			name := s[i+1 : j]

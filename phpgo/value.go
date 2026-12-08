@@ -194,6 +194,17 @@ func (v Value) ToInt() int64 {
 	return 0
 }
 
+// ArrayKeyValue 把内部字符串键还原成 PHP 语义的键值：规范十进制整数键返回 int
+// （PHP 数组会把 "123" 自动转成 int 123），其余返回 string。
+func ArrayKeyValue(k string) Value {
+	if k != "" {
+		if n, err := strconv.ParseInt(k, 10, 64); err == nil && strconv.FormatInt(n, 10) == k {
+			return NewInt(n)
+		}
+	}
+	return NewString(k)
+}
+
 // ToString PHP 字符串转换语义
 func (v Value) ToString() string {
 	switch v.Kind {

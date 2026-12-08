@@ -261,6 +261,14 @@ type AssignExpr struct {
 	Val    Expr
 }
 
+// IncDecExpr 表达式中的自增/自减：$i++ / $i-- / ++$i / --$i
+// Post 为 true 时返回旧值（后缀），false 时返回新值（前缀）。
+type IncDecExpr struct {
+	Target Expr
+	IsDec  bool
+	Post   bool
+}
+
 // TernaryExpr cond ? a : b
 type TernaryExpr struct {
 	Cond Expr

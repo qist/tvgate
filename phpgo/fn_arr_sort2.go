@@ -51,7 +51,7 @@ func init() {
 		for _, k := range arr.Keys {
 			vals = append(vals, arr.Arr[k])
 		}
-		cb := a[1].ToString()
+		cb := a[1]
 		stableSortValues(e, vals, cb)
 		sorted := NewArray()
 		for _, v := range vals {
@@ -74,9 +74,9 @@ func init() {
 		for _, k := range arr.Keys {
 			kvs = append(kvs, kv{k, arr.Arr[k]})
 		}
-		cb := a[1].ToString()
+		cb := a[1]
 		sort.Slice(kvs, func(i, j int) bool {
-			r, _ := callCallable(e, NewString(cb), []Value{kvs[i].v, kvs[j].v})
+			r, _ := callCallable(e, cb, []Value{kvs[i].v, kvs[j].v})
 			return r.ToInt() < 0
 		})
 		sorted := NewArray()
@@ -93,9 +93,9 @@ func init() {
 			return NewBool(false), nil
 		}
 		ks := append([]string{}, arr.Keys...)
-		cb := a[1].ToString()
+		cb := a[1]
 		sort.Slice(ks, func(i, j int) bool {
-			r, _ := callCallable(e, NewString(cb), []Value{NewString(ks[i]), NewString(ks[j])})
+			r, _ := callCallable(e, cb, []Value{NewString(ks[i]), NewString(ks[j])})
 			return r.ToInt() < 0
 		})
 		sorted := NewArray()
@@ -108,13 +108,13 @@ func init() {
 }
 
 // stableSortValues 用用户回调对值排序（稳定排序，重排后用于 usort）
-func stableSortValues(e *Env, vals []Value, cb string) {
+func stableSortValues(e *Env, vals []Value, cb Value) {
 	idx := make([]int, len(vals))
 	for i := range idx {
 		idx[i] = i
 	}
 	sort.SliceStable(idx, func(i, j int) bool {
-		r, _ := callCallable(e, NewString(cb), []Value{vals[idx[i]], vals[idx[j]]})
+		r, _ := callCallable(e, cb, []Value{vals[idx[i]], vals[idx[j]]})
 		return r.ToInt() < 0
 	})
 	ordered := make([]Value, len(vals))

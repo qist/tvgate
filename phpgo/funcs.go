@@ -47,7 +47,7 @@ func init() {
 		}
 		v := NewArray()
 		for _, k := range a[0].Keys {
-			v.ArraySet(NewInt(int64(len(v.Keys))), NewString(k))
+			v.ArraySet(NewInt(int64(len(v.Keys))), ArrayKeyValue(k))
 		}
 		return v, nil
 	}
@@ -96,7 +96,7 @@ func init() {
 		return NewInt(int64(idx)), nil
 	}
 	builtins["urlencode"] = func(e *Env, a []Value) (Value, error) {
-		return NewString(url.QueryEscape(a[0].ToString())), nil
+		return NewString(phpURLEncode(a[0].ToString())), nil
 	}
 	builtins["base64_encode"] = func(e *Env, a []Value) (Value, error) {
 		return NewString(base64.StdEncoding.EncodeToString([]byte(a[0].ToString()))), nil
@@ -171,7 +171,36 @@ func init() {
 				e.statusCodeSet = true
 				return NewNull(), nil
 			}
+			// 第二参数 $replace（默认 true）：同名头覆盖而非累加
+			replace := true
+			if len(a) >= 2 {
+				replace = a[1].ToBool()
+			}
+			name := h
+			if i := strings.IndexByte(h, ':'); i > 0 {
+				name = strings.TrimSpace(h[:i])
+			}
+			if replace && name != "" {
+				kept := e.headers[:0]
+				for _, old := range e.headers {
+					oname := old
+					if i := strings.IndexByte(old, ':'); i > 0 {
+						oname = strings.TrimSpace(old[:i])
+					}
+					if !strings.EqualFold(oname, name) {
+						kept = append(kept, old)
+					}
+				}
+				e.headers = kept
+			}
 			e.headers = append(e.headers, h)
+			// 第三参数 $response_code：显式状态码（如 header('Location: ...', true, 301)）
+			if len(a) >= 3 {
+				if code := int(a[2].ToInt()); code > 0 {
+					e.statusCode = code
+					e.statusCodeSet = true
+				}
+			}
 		}
 		return NewNull(), nil
 	}
@@ -462,18 +491,39 @@ func opensslCipher(e *Env, a []Value, encrypt bool) (Value, error) {
 	if len(a) >= 5 {
 		iv = []byte(a[4].ToString())
 	}
-	// 解析方法
-	switch method {
-	case "AES-256-CBC", "AES-128-CBC":
+	// 解析方法（PHP 方法名大小写不敏感）
+	switch strings.ToLower(method) {
+	case "aes-256-cbc", "aes-128-cbc":
 		return opensslCBC(a, data, key, iv, encrypt)
-	case "AES-256-ECB", "AES-128-ECB", "aes-128-ecb", "aes-256-ecb":
+	case "aes-256-ecb", "aes-128-ecb":
 		return opensslAESECB(a, data, key, encrypt)
-	case "aes-256-gcm", "AES-256-GCM", "aes-128-gcm", "AES-128-GCM":
+	case "aes-256-gcm", "aes-128-gcm":
 		return opensslGCM(e, a, data, key, iv, encrypt)
-	case "des-ede3", "DES-EDE3", "des-ede3-ecb", "DES-EDE3-ECB":
-		return opensslTripleDESECB(a, data, key, encrypt)
-	case "des-ede3-cbc", "DES-EDE3-CBC":
-		return opensslTripleDESCBC(a, data, key, iv, encrypt)
+	case "des-ede3", "des-ede3-ecb":
+		k, err := tripleDES3Key(key)
+		if err != nil {
+			return NewString(""), err
+		}
+		return opensslTripleDESECB(a, data, k, encrypt)
+	case "des-ede3-cbc":
+		k, err := tripleDES3Key(key)
+		if err != nil {
+			return NewString(""), err
+		}
+		return opensslTripleDESCBC(a, data, k, iv, encrypt)
+	case "des-ede", "des-ede-ecb":
+		// 两密钥 3DES（K3=K1）：OpenSSL 使用前 16 字节密钥
+		k, err := tripleDES2Key(key)
+		if err != nil {
+			return NewString(""), err
+		}
+		return opensslTripleDESECB(a, data, k, encrypt)
+	case "des-ede-cbc":
+		k, err := tripleDES2Key(key)
+		if err != nil {
+			return NewString(""), err
+		}
+		return opensslTripleDESCBC(a, data, k, iv, encrypt)
 	default:
 		return NewString(""), fmt.Errorf("openssl: 不支持的方法 %s", method)
 	}

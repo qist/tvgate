@@ -58,6 +58,7 @@ const (
 	tGT
 	tLE           // <=
 	tGE           // >=
+	tSpaceship    // <=>
 	tQuestion     // ?
 	tNullCoalesce // ??
 	tPlusEq
@@ -594,6 +595,11 @@ func (l *Lexer) Tokenize() ([]Tok, error) {
 				toks = append(toks, Tok{tColon, ":", start})
 			}
 		case c == '<':
+			if l.peekAt(1) == '=' && l.peekAt(2) == '>' {
+				l.pos += 3
+				toks = append(toks, Tok{tSpaceship, "<=>", start})
+				break
+			}
 			l.pos++
 			if l.peek() == '=' {
 				l.pos++

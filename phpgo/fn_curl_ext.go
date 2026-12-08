@@ -69,12 +69,24 @@ func init() {
 		writeRef(e, a[1], NewInt(0)) // $still_running = 0
 		return NewInt(0), nil
 	}
-	// curl_multi_getcontent：返回句柄的响应体
+	// curl_multi_getcontent：返回句柄的响应内容。
+	// 原生 PHP 在有 CURLOPT_HEADER 时返回「响应头 + 空行 + 正文」（与 curl_exec 一致），
+	// 脚本按 curl_getinfo(header_size) 截取正文，缺头块会让正文解析整体失败。
 	builtins["curl_multi_getcontent"] = func(e *Env, a []Value) (Value, error) {
-		if len(a) < 1 || a[0].Kind != KindArray {
+		if len(a) < 1 {
 			return NewString(""), nil
 		}
-		return a[0].ArrayGet(NewString("__response")), nil
+		h := deref(a[0])
+		if h.Kind != KindArray {
+			return NewString(""), nil
+		}
+		body := h.ArrayGet(NewString("__response")).ToString()
+		if ih, ok := h.Arr["CURLOPT_HEADER"]; ok && ih.ToBool() {
+			if hdrs := h.ArrayGet(NewString("__headers")); hdrs.Kind != KindNull && hdrs.ToString() != "" {
+				body = hdrs.ToString() + "\n\n" + body
+			}
+		}
+		return NewString(body), nil
 	}
 	// curl_multi_info_read：exec 已同步完成，返回 false（无待读消息）
 	builtins["curl_multi_info_read"] = func(e *Env, a []Value) (Value, error) {
