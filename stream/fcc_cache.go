@@ -106,7 +106,7 @@ func (rb *TsRingBuffer) ReadFrom(seq int64) (out [][]byte, nextSeq int64) {
 	for i := start; i < rb.count; i++ {
 		pos := (rb.head + i) % rb.size
 		if rb.buffer[pos] != nil {
-			out = append(out, rb.buffer[pos])
+			out = append(out, append([]byte(nil), rb.buffer[pos]...))
 		}
 	}
 	return out, end
@@ -178,7 +178,7 @@ func (mc *MulticastChannel) AddSession(connID string) *FccSession {
 	atomic.AddInt32(&mc.refCount, 1)
 
 	logger.LogPrintf("[FCC] 加入频道 channel=%s, 连接 conn=%s, 起始序列 seq=%d",
-	mc.ID, connID, startSeq)
+		mc.ID, connID, startSeq)
 
 	return s
 }
@@ -200,6 +200,8 @@ func (mc *MulticastChannel) AddTsPacket(pkt []byte) {
 }
 
 func (mc *MulticastChannel) ReadForSession(s *FccSession) [][]byte {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
 	data, next := mc.Cache.ReadFrom(s.ReadSeq)
 	if len(data) > 0 {
 		s.ReadSeq = next
