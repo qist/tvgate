@@ -1242,6 +1242,16 @@ func (h *StreamHub) sendPacketsNonBlocking(client *hubClient, packets []*BufferR
 // ====================
 // HTTP 播放
 // ====================
+// SetMulticastResponseHeaders 设置直播 GET 和 HEAD 共用的响应头。
+func SetMulticastResponseHeaders(hdr http.Header, contentType string) {
+	hdr.Set("Pragma", "no-cache")
+	hdr.Set("Cache-Control", "no-cache, no-store")
+	hdr.Set("ContentFeatures.DLNA.ORG", "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000")
+	hdr.Set("TransferMode.DLNA.ORG", "Streaming")
+	hdr.Set("Content-Type", contentType)
+	hdr.Set("Accept-Ranges", "none")
+}
+
 func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentType string, updateActive func()) {
 	clientIP := monitor.GetClientIP(r)
 	connID := clientIP + "_" + r.RemoteAddr
@@ -1373,16 +1383,7 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 		return
 	}
 
-	// 设置响应头
-	hdr := w.Header()
-	hdr.Set("Pragma", "no-cache")
-	hdr.Set("Cache-Control", "no-cache, no-store")
-	hdr.Set("ContentFeatures.DLNA.ORG", "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000")
-	hdr.Set("TransferMode.DLNA.ORG", "Streaming")
-	hdr.Set("Content-Type", contentType)
-	hdr.Set("Accept-Ranges", "none")
-	// 不设置 Transfer-Encoding
-	// Go 自动根据 HTTP/1.1 / HTTP2 选择传输方式
+	SetMulticastResponseHeaders(w.Header(), contentType)
 
 	w.WriteHeader(http.StatusOK)
 
