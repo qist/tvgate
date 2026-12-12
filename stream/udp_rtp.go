@@ -192,7 +192,8 @@ type hubClient struct {
 // StreamHub represents a multicast/unicast streaming hub
 type StreamHub struct {
 	Mu             sync.RWMutex
-	procMu         sync.Mutex // 保护 RTP 处理状态（rtpSequenceMap/rtpBuffer/lastCCArr/patBuffer/pmtBuffer），与主锁 Mu 解耦
+	addMu          sync.RWMutex // 协调客户端入队与关闭清理
+	procMu         sync.Mutex   // 保护 RTP 处理状态（rtpSequenceMap/rtpBuffer/lastCCArr/patBuffer/pmtBuffer），与主锁 Mu 解耦
 	Clients        map[string]*hubClient
 	AddCh          chan *hubClient
 	RemoveCh       chan string
@@ -200,6 +201,7 @@ type StreamHub struct {
 	CacheBuffer    *RingBuffer
 	cacheMu        sync.Mutex // 保护 CacheBuffer 懒分配/写入/清空，与主锁 Mu 解耦，供热路径只持读锁
 	Closed         chan struct{}
+	closeDone      chan struct{}
 	BufPool        *sync.Pool
 	AddrList       []string
 	state          atomic.Int32
@@ -308,6 +310,7 @@ func NewStreamHub(addrs []string, ifaces []string) (*StreamHub, error) {
 		UdpConns:    make([]*net.UDPConn, 0, len(addrs)),
 		CacheBuffer: nil, // 懒分配：有客户端连接时才创建
 		Closed:      make(chan struct{}),
+		closeDone:   make(chan struct{}),
 		BufPool:     &sync.Pool{New: func() any { return make([]byte, 64*1024) }},
 		AddrList:    addrs,
 		state:       atomic.Int32{}, // zero = StateStopped
@@ -383,6 +386,7 @@ func NewStreamHub(addrs []string, ifaces []string) (*StreamHub, error) {
 	}
 
 	if len(hub.UdpConns) == 0 {
+		hub.cancel()
 		return nil, fmt.Errorf("所有网卡监听失败: %v", lastErr)
 	}
 
@@ -398,8 +402,10 @@ func NewStreamHub(addrs []string, ifaces []string) (*StreamHub, error) {
 	hub.rtpBuffer = make([]byte, 0, 64*1024)
 
 	// 注意：不再初始化 fccPendingBuf，统一使用 fccPendingListHead/Tail 链表
+	hub.addMu.RLock()
 	hub.Wg.Go(hub.run)
 	hub.startReadLoops()
+	hub.addMu.RUnlock()
 	return hub, nil
 }
 
@@ -889,7 +895,7 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 	}
 
 	h.Mu.RLock()
-	if h.Closed == nil || h.Clients == nil {
+	if h.Closed == nil || h.Clients == nil || h.IsClosed() {
 		h.Mu.RUnlock()
 		bufRef.Put()
 		return
@@ -924,12 +930,16 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 	}
 	h.cacheMu.Unlock()
 
-	// 播放状态更新（原子写，唤醒等待者）
+	// 状态检查与通知使用同一把锁，避免等待者漏掉首包。
 	if h.state.Load() != StatePlaying {
-		h.state.Store(StatePlaying)
-		if h.stateCond != nil {
-			h.stateCond.Broadcast()
+		h.Mu.Lock()
+		if !h.IsClosed() && h.state.Load() != StatePlaying {
+			h.state.Store(StatePlaying)
+			if h.stateCond != nil {
+				h.stateCond.Broadcast()
+			}
 		}
+		h.Mu.Unlock()
 	}
 
 	// 异步写入频道缓存（仅在启用FCC且是多播TS包时）
@@ -943,6 +953,7 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 	}
 
 	addedToPending := false
+	notifyMcastActive := false
 	isMulticast := bufRef.Source == SourceMulticast
 
 	// 遍历客户端进行分发（减少分支判断）
@@ -966,17 +977,9 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 				case FCC_STATE_INIT:
 					shouldSend = true
 				case FCC_STATE_MCAST_REQUESTED, FCC_STATE_MCAST_ACTIVE:
-					if !addedToPending {
-						h.handleMcastDataDuringTransition(bufRef)
-						addedToPending = true
-					}
+					addedToPending = true
 					if state == FCC_STATE_MCAST_ACTIVE {
-						// 使用通知通道避免每包创建 goroutine
-						select {
-						case h.fccMcastActiveCh <- struct{}{}:
-						default:
-							// 通道已有通知，跳过
-						}
+						notifyMcastActive = true
 					}
 				}
 			} else {
@@ -1004,6 +1007,16 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 		}
 		client.mu.Unlock()
 	}
+	// 客户端锁外更新 Hub，保持 Mu -> client.mu 的锁顺序。
+	if addedToPending {
+		h.handleMcastDataDuringTransition(bufRef)
+	}
+	if notifyMcastActive {
+		select {
+		case h.fccMcastActiveCh <- struct{}{}:
+		default:
+		}
+	}
 
 	// 归还 client slice 到 pool
 	*clientsPtr = clients
@@ -1016,6 +1029,15 @@ func (h *StreamHub) broadcastRef(bufRef *BufferRef) {
 // 客户端管理循环
 // ====================
 func (h *StreamHub) run() {
+	defer func() {
+		h.Mu.Lock()
+		started := h.beginClose()
+		h.Mu.Unlock()
+		if started {
+			go h.finishClose()
+		}
+	}()
+
 	// 启动定期检查FCC状态的goroutine
 	h.Wg.Go(h.checkFCCStatus)
 
@@ -1030,22 +1052,28 @@ func (h *StreamHub) run() {
 		case <-h.ctx.Done():
 			return
 		case client := <-h.AddCh:
-			// 竞态防护：客户端可能在加入前就已返回并发出了 RemoveCh（run 先处理 RemoveCh，
-			// 此时它还不在 Clients 里）。若已标记 closed 则不再加入并关闭通道，
-			// 否则会永远留在 Clients、hub 永不释放（内存/socket 泄漏）。
+			h.Mu.Lock()
 			client.mu.Lock()
-			alreadyClosed := client.closed
+			alreadyClosed := client.closed || h.IsClosed()
 			client.mu.Unlock()
 			if alreadyClosed {
-				safeCloseRefChan(client.ch)
+				started := false
+				if len(h.Clients) == 0 {
+					started = h.beginClose()
+				}
+				h.Mu.Unlock()
+				h.closeClient(client)
+				if started {
+					go h.finishClose()
+					return
+				}
 				continue
 			}
-
-			h.Mu.Lock()
 			h.Clients[client.connID] = client
+			clientCount := len(h.Clients)
 			h.Mu.Unlock()
 
-			logger.LogPrintf("客户端加入: %s, 当前客户端数: %d", client.connID, len(h.Clients))
+			logger.LogPrintf("客户端加入: %s, 当前客户端数: %d", client.connID, clientCount)
 
 			// 如果启用了FCC，发送缓存数据给新客户端
 			h.Mu.RLock()
@@ -1058,80 +1086,19 @@ func (h *StreamHub) run() {
 				channel := GlobalChannelManager.GetOrCreate(channelID)
 				packets := channel.ReadForSession(client.fccSession)
 
-				// 发送缓存数据给客户端
-				if len(packets) > 0 {
-					h.Wg.Go(func() {
-						timer := time.NewTimer(5 * time.Second)
-						defer timer.Stop()
-						for _, pkt := range packets {
-							ref := NewBufferRef(pkt)
-							if !timer.Stop() {
-								select {
-								case <-timer.C:
-								default:
-								}
-							}
-							timer.Reset(5 * time.Second)
-							select {
-							case client.ch <- ref:
-							case <-timer.C: // 5秒超时
-								ref.Put()
-								logger.LogPrintf("发送缓存数据超时，客户端可能已断开: %s", client.connID)
-								return
-							case <-h.ctx.Done():
-								ref.Put()
-								return
-							}
-						}
-					})
+				// 复用初始化发送的关闭检查和引用归还约定。
+				refs := make([]*BufferRef, 0, len(packets))
+				for _, pkt := range packets {
+					refs = append(refs, NewBufferRef(pkt))
 				}
+				h.sendPacketsNonBlocking(client, refs)
 			}
 
 		case connID := <-h.RemoveCh:
 			shouldDisableFCC := false
 			h.Mu.Lock()
 			if client, exists := h.Clients[connID]; exists {
-				// 标记客户端已关闭，防止广播发送
-				client.mu.Lock()
-				client.closed = true
-				client.mu.Unlock()
-
-				// 关闭客户端通道
-				safeCloseRefChan(client.ch)
-
-				// 如果有FCC连接，清理它
-				if client.fccConn != nil {
-					client.fccConn.Close()
-				}
-
-				// 停止客户端的FCC超时定时器
-				client.mu.Lock()
-				if client.fccSyncTimer != nil {
-					client.fccSyncTimer.Stop()
-					client.fccSyncTimer = nil
-				}
-				if client.fccTimeoutTimer != nil {
-					client.fccTimeoutTimer.Stop()
-					client.fccTimeoutTimer = nil
-				}
-				for _, ref := range client.fccMcastPending {
-					if ref != nil {
-						ref.Put()
-					}
-				}
-				client.fccMcastPending = nil
-				client.mu.Unlock()
-
-				// 清理客户端FCC资源
-				client.cleanupFCCResources()
-
-				// 从FCC缓存管理器中移除会话
-				if client.fccSession != nil {
-					channelID := h.AddrList[0] // 使用第一个地址作为频道ID
-					if ch := GlobalChannelManager.Get(channelID); ch != nil {
-						ch.RemoveSession(connID)
-					}
-				}
+				h.closeClient(client)
 
 				delete(h.Clients, connID)
 				logger.LogPrintf("客户端移除: %s, 当前客户端数: %d", connID, len(h.Clients))
@@ -1154,12 +1121,11 @@ func (h *StreamHub) run() {
 				// 检查是否还有客户端，如果没有则关闭hub
 				if len(h.Clients) == 0 {
 					logger.LogPrintf("所有客户端已断开，准备关闭频道: %s", h.AddrList[0])
-					h.Mu.Unlock() // 先解锁，避免死锁
-
-					// 关闭hub
-					h.Close()
-					if h.OnEmpty != nil {
-						h.OnEmpty(h) // 自动删除 hub
+					started := h.beginClose()
+					h.Mu.Unlock()
+					if started {
+						// run 本身计入 Wg，必须由外部 goroutine 等待清理。
+						go h.finishClose()
 					}
 					return
 				}
@@ -1169,52 +1135,26 @@ func (h *StreamHub) run() {
 				// 只有在没有客户端在使用FCC时才清理全局资源
 				h.cleanupFCC()
 			}
+		}
+	}
+}
 
-		case <-h.ctx.Done():
-			// 清理所有客户端
-			h.Mu.Lock()
-			for connID, client := range h.Clients {
-				client.mu.Lock()
-				client.closed = true
-				client.mu.Unlock()
-				safeCloseRefChan(client.ch)
-				if client.fccConn != nil {
-					client.fccConn.Close()
-				}
-
-				// 停止客户端的FCC超时定时器
-				client.mu.Lock()
-				if client.fccSyncTimer != nil {
-					client.fccSyncTimer.Stop()
-					client.fccSyncTimer = nil
-				}
-				if client.fccTimeoutTimer != nil {
-					client.fccTimeoutTimer.Stop()
-					client.fccTimeoutTimer = nil
-				}
-				for _, ref := range client.fccMcastPending {
-					if ref != nil {
-						ref.Put()
-					}
-				}
-				client.fccMcastPending = nil
-				client.mu.Unlock()
-
-				// 从FCC缓存管理器中移除会话
-				if client.fccSession != nil {
-					channelID := h.AddrList[0] // 使用第一个地址作为频道ID
-					if ch := GlobalChannelManager.Get(channelID); ch != nil {
-						ch.RemoveSession(connID)
-					}
-				}
-			}
-			h.Clients = make(map[string]*hubClient)
-			h.Mu.Unlock()
-
-			// 清理FCC相关资源
-			h.cleanupFCC()
-
-			return
+// closeClient 清理已退出和仍在入队的客户端，可重复调用。
+func (h *StreamHub) closeClient(client *hubClient) {
+	client.mu.Lock()
+	client.closed = true
+	safeCloseRefChan(client.ch)
+	client.cleanupFCCResourcesLocked()
+	for _, ref := range client.fccMcastPending {
+		if ref != nil {
+			ref.Put()
+		}
+	}
+	client.fccMcastPending = nil
+	client.mu.Unlock()
+	if client.fccSession != nil && len(h.AddrList) > 0 {
+		if channel := GlobalChannelManager.Get(h.AddrList[0]); channel != nil {
+			channel.RemoveSession(client.connID)
 		}
 	}
 }
@@ -1230,7 +1170,7 @@ func markClientClosed(client *hubClient) {
 }
 
 // removeClientNonBlocking 请求移除客户端；hub 已关闭（run 退出）时直接放弃，
-// 避免 // 发送方永远阻塞在 RemoveCh 上导致 goroutine 泄漏。
+// 避免发送方永远阻塞在 RemoveCh 上导致 goroutine 泄漏。
 func removeClientNonBlocking(h *StreamHub, connID string) {
 	if h == nil {
 		return
@@ -1269,36 +1209,31 @@ func safeCloseRefChan(ch chan *BufferRef) {
 	close(ch)
 }
 
-// 非阻塞发送初始化帧
-// 任意一次发送失败，直接放弃
-func (h *StreamHub) sendPacketsNonBlocking(ch chan *BufferRef, packets []*BufferRef) {
+// 非阻塞发送初始化帧，发送失败时归还当前及剩余引用。
+func (h *StreamHub) sendPacketsNonBlocking(client *hubClient, packets []*BufferRef) {
 	for i, ref := range packets {
 		if ref == nil {
 			continue
 		}
 
-		// hub 已关闭，立即退出
-		select {
-		case <-h.ctx.Done():
-			for ; i < len(packets); i++ {
-				if packets[i] != nil {
-					packets[i].Put()
-				}
+		// 与客户端关闭共用锁，避免向已关闭的通道发送。
+		client.mu.Lock()
+		sent := false
+		if !client.closed && h.ctx.Err() == nil {
+			select {
+			case client.ch <- ref:
+				sent = true
+			default:
 			}
-			return
-		default:
 		}
+		client.mu.Unlock()
 
-		// 非阻塞发送
-		select {
-		case ch <- ref:
-		default:
-			for ; i < len(packets); i++ {
-				if packets[i] != nil {
-					packets[i].Put()
+		if !sent {
+			for _, pending := range packets[i:] {
+				if pending != nil {
+					pending.Put()
 				}
 			}
-			// 客户端太慢，直接放弃初始化
 			return
 		}
 	}
@@ -1313,6 +1248,13 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 
 	// 检查是否已经关闭
 	if h.IsClosed() {
+		http.Error(w, "Hub closed", http.StatusServiceUnavailable)
+		return
+	}
+
+	h.addMu.RLock()
+	if h.IsClosed() {
+		h.addMu.RUnlock()
 		http.Error(w, "Hub closed", http.StatusServiceUnavailable)
 		return
 	}
@@ -1419,8 +1361,15 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 	// 添加客户端到hub（hub 已关闭则直接返回，避免永久阻塞）
 	select {
 	case h.AddCh <- client:
+		h.addMu.RUnlock()
 	case <-h.ctx.Done():
+		h.addMu.RUnlock()
+		h.closeClient(client)
 		http.Error(w, "Hub closed", http.StatusServiceUnavailable)
+		return
+	case <-r.Context().Done():
+		h.addMu.RUnlock()
+		h.closeClient(client)
 		return
 	}
 
@@ -1547,105 +1496,118 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 // ====================
 // 关闭 Hub
 // ====================
-func (h *StreamHub) Close() {
-	// 先标记为关闭状态，防止新的操作进入
-	select {
-	case <-h.Closed:
-		return // 已经关闭过
-	default:
-		close(h.Closed)
+// beginClose 在持有 Mu 时标记关闭，阻止新客户端和播放状态更新。
+func (h *StreamHub) beginClose() bool {
+	if h.IsClosed() {
+		return false
 	}
+	if h.closeDone == nil {
+		h.closeDone = make(chan struct{})
+	}
+	close(h.Closed)
+	h.state.Store(StateError)
+	if h.cancel != nil {
+		h.cancel()
+	}
+	if h.stateCond != nil {
+		h.stateCond.Broadcast()
+	}
+	return true
+}
 
+func (h *StreamHub) Close() {
 	h.Mu.Lock()
-	// 提前保存需要的信息，然后尽快释放锁
+	started := h.beginClose()
+	h.Mu.Unlock()
+	if started {
+		h.finishClose()
+	} else {
+		h.WaitClosed()
+	}
+}
+
+func (h *StreamHub) finishClose() {
+	// 先等待正在入队的请求退出，之后不会再有新的 AddCh 发送或 Wg 注册。
+	h.addMu.Lock()
+	h.Mu.Lock()
 	firstAddr := ""
 	if len(h.AddrList) > 0 {
 		firstAddr = h.AddrList[0]
 	}
-	// 停止重新加入定时器（如果存在）
 	if h.rejoinTimer != nil {
 		h.rejoinTimer.Stop()
 		h.rejoinTimer = nil
 	}
-
-	// 暂存UDP连接用于稍后关闭
 	udpConns := h.UdpConns
 	h.UdpConns = nil
+	clients := h.Clients
+	h.Clients = make(map[string]*hubClient)
+	for _, conn := range []*net.UDPConn{h.fccConn, h.fccUnicastConn} {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+	h.Mu.Unlock()
+	for _, client := range clients {
+		h.closeClient(client)
+	}
+drainClients:
+	for {
+		select {
+		case client := <-h.AddCh:
+			h.closeClient(client)
+		default:
+			break drainClients
+		}
+	}
+	h.addMu.Unlock()
 
-	// 清理各种缓冲区
+	for _, conn := range udpConns {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+	h.Wg.Wait()
+
+	// 读循环退出后再回收缓冲，避免在清空后写入新的引用。
+	h.cleanupFCC()
 	h.cacheMu.Lock()
 	if h.CacheBuffer != nil {
 		h.CacheBuffer.Reset()
 		h.CacheBuffer = nil
 	}
 	h.cacheMu.Unlock()
-
-	// 状态更新
-	h.state.Store(StateError)
-	stateCond := h.stateCond
-
-	h.Mu.Unlock() // 尽快释放主锁
-
-	// 清理 RTP 处理状态（使用独立 procMu，与读循环的 RTP 处理保持一致）
 	h.procMu.Lock()
-	// 归还 PAT/PMT 缓冲区到 pool
-	if h.patBuffer != nil {
-		patBufferPool.Put(h.patBuffer)
-		h.patBuffer = nil
-	}
-	if h.pmtBuffer != nil {
-		pmtBufferPool.Put(h.pmtBuffer)
-		h.pmtBuffer = nil
-	}
-	// 清理 RTP 序列号 map，释放内存
-	if h.rtpSequenceMap != nil {
-		for ssrc := range h.rtpSequenceMap {
-			delete(h.rtpSequenceMap, ssrc)
-		}
-		h.rtpSequenceMap = nil
-	}
-	h.rtpBuffer = nil // 彻底释放内存
+	h.rtpSequenceMap = nil
+	h.rtpBuffer = nil
 	h.procMu.Unlock()
-
-	// 取消上下文
-	if h.cancel != nil {
-		h.cancel()
-	}
-
-	// 在锁外关闭UDP连接
-	for _, conn := range udpConns {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}
-
-	// 清理FCC相关资源
-	h.cleanupFCC()
-
-	// 等待所有后台 goroutine 结束，确保不会有残留引用
-	h.Wg.Wait()
-
-	// 广播状态变更（在所有资源清理后）
-	if stateCond != nil {
-		stateCond.Broadcast()
-	}
 
 	if firstAddr != "" {
 		logger.LogPrintf("UDP监听已关闭，端口已释放: %s", firstAddr)
 	} else {
 		logger.LogPrintf("UDP监听已关闭")
 	}
-
-	// 仅在堆显著偏高时才做一次普通 GC（理由同 hub.go）。
 	mem.FreeMemoryIfHigh(256)
+	h.Mu.RLock()
+	onEmpty := h.OnEmpty
+	h.Mu.RUnlock()
+	if onEmpty != nil {
+		onEmpty(h)
+	}
+	close(h.closeDone)
 }
 
-// WaitClosed 等待 Hub 完全关闭并释放所有资源
+// WaitClosed 等待 Hub 完全关闭并释放所有资源。
 func (h *StreamHub) WaitClosed() {
 	if h.Closed != nil {
 		<-h.Closed
 	}
-	h.Wg.Wait()
+	h.Mu.RLock()
+	done := h.closeDone
+	h.Mu.RUnlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // rejoinMulticastGroups 重新加入多播组
@@ -1674,42 +1636,21 @@ func (h *StreamHub) IsClosed() bool {
 // 等待播放状态
 // ====================
 func (h *StreamHub) WaitForPlaying(ctx context.Context) bool {
-	h.Mu.Lock()
-	if h.state.Load() == StatePlaying {
+	stop := context.AfterFunc(ctx, func() {
+		h.Mu.Lock()
+		h.stateCond.Broadcast()
 		h.Mu.Unlock()
-		return true
-	}
-	if h.IsClosed() || h.state.Load() == StateError {
-		h.Mu.Unlock()
-		return false
-	}
-	h.Mu.Unlock()
-
-	// 使用 condvar 等待状态变化，避免 100ms 轮询浪费 CPU
-	waitCtx, waitCancel := context.WithCancel(context.Background())
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-h.Closed:
-		}
-		waitCancel()
-		h.stateCond.Broadcast() // 唤醒 condvar 等待
-	}()
-	defer waitCancel()
+	})
+	defer stop()
 
 	h.Mu.Lock()
+	defer h.Mu.Unlock()
 	for {
+		if ctx.Err() != nil || h.IsClosed() || h.state.Load() == StateError {
+			return false
+		}
 		if h.state.Load() == StatePlaying {
-			h.Mu.Unlock()
 			return true
-		}
-		if h.state.Load() == StateError {
-			h.Mu.Unlock()
-			return false
-		}
-		if waitCtx.Err() != nil {
-			h.Mu.Unlock()
-			return false
 		}
 		h.stateCond.Wait()
 	}
@@ -1719,12 +1660,13 @@ func (h *StreamHub) WaitForPlaying(ctx context.Context) bool {
 // MultiChannelHub
 // ====================
 type MultiChannelHub struct {
-	Mu     sync.RWMutex
-	Hubs   map[string]*StreamHub
-	closed chan struct{}
-	ctx    context.Context
-	cancel context.CancelFunc
-	Wg     tsync.WaitGroup // 等待监控 goroutine 结束
+	Mu        sync.RWMutex
+	Hubs      map[string]*StreamHub
+	closed    chan struct{}
+	closeDone chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
+	Wg        tsync.WaitGroup // 等待监控 goroutine 结束
 }
 
 var GlobalMultiChannelHub = NewMultiChannelHub()
@@ -1742,10 +1684,11 @@ func Close() {
 func NewMultiChannelHub() *MultiChannelHub {
 	ctx, cancel := context.WithCancel(config.ServerCtx)
 	m := &MultiChannelHub{
-		Hubs:   make(map[string]*StreamHub),
-		closed: make(chan struct{}),
-		ctx:    ctx,
-		cancel: cancel,
+		Hubs:      make(map[string]*StreamHub),
+		closed:    make(chan struct{}),
+		closeDone: make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	return m
 }
@@ -1753,26 +1696,28 @@ func NewMultiChannelHub() *MultiChannelHub {
 // Close 关闭 MultiChannelHub 并释放所有资源
 func (m *MultiChannelHub) Close() {
 	m.Mu.Lock()
-	if m.cancel != nil {
-		m.cancel()
-	}
-	m.Mu.Unlock()
-
-	// 等待监控 goroutine 结束
-	m.Wg.Wait()
-
-	m.Mu.Lock()
-	defer m.Mu.Unlock()
 	select {
 	case <-m.closed:
+		done := m.closeDone
+		m.Mu.Unlock()
+		<-done
 		return
 	default:
 		close(m.closed)
 	}
+	if m.cancel != nil {
+		m.cancel()
+	}
+	hubs := m.Hubs
+	m.Hubs = make(map[string]*StreamHub)
+	m.Mu.Unlock()
 
-	for _, hub := range m.Hubs {
+	// 等待监控 goroutine 结束
+	m.Wg.Wait()
+	for _, hub := range hubs {
 		hub.Close()
 	}
+	close(m.closeDone)
 }
 
 // MD5(IP:Port@ifaces) 作为 Hub key
@@ -1788,49 +1733,44 @@ func (m *MultiChannelHub) HubKey(udpAddr string, ifaces []string) string {
 
 func (m *MultiChannelHub) GetOrCreateHub(udpAddr string, ifaces []string) (*StreamHub, error) {
 	key := m.HubKey(udpAddr, ifaces)
-
-	// 先尝试获取已存在的 hub
-	m.Mu.RLock()
-	hub, exists := m.Hubs[key]
-	m.Mu.RUnlock()
-
-	if exists && !hub.IsClosed() {
-		return hub, nil
+	for {
+		m.Mu.Lock()
+		select {
+		case <-m.closed:
+			m.Mu.Unlock()
+			return nil, fmt.Errorf("Hub 管理器已关闭")
+		default:
+		}
+		if hub, exists := m.Hubs[key]; exists {
+			if !hub.IsClosed() {
+				m.Mu.Unlock()
+				return hub, nil
+			}
+			// 旧实例释放 socket 后才能替换；回调也需要管理器锁。
+			m.Mu.Unlock()
+			hub.WaitClosed()
+			m.Mu.Lock()
+			if m.Hubs[key] == hub {
+				delete(m.Hubs, key)
+			}
+			m.Mu.Unlock()
+			continue
+		}
+		newHub, err := NewStreamHub([]string{udpAddr}, ifaces)
+		if err != nil {
+			m.Mu.Unlock()
+			return nil, err
+		}
+		currentIfaces := append([]string(nil), ifaces...)
+		newHub.Mu.Lock()
+		newHub.OnEmpty = func(h *StreamHub) {
+			m.RemoveHubSpecific(h, currentIfaces)
+		}
+		newHub.Mu.Unlock()
+		m.Hubs[key] = newHub
+		m.Mu.Unlock()
+		return newHub, nil
 	}
-
-	// 获取写锁来创建新的 hub
-	m.Mu.Lock()
-	defer m.Mu.Unlock()
-
-	// 再次检查
-	hub, exists = m.Hubs[key]
-	if exists && !hub.IsClosed() {
-		return hub, nil
-	}
-
-	// 如果存在但已关闭，则从管理器中移除
-	if exists {
-		// 不要在持有全局锁的情况下 WaitClosed，避免潜在死锁
-		// 只要 hub.IsClosed() 为 true，就可以安全地从 map 中移除
-		// 具体的资源清理在 hub.Close() 中完成
-		delete(m.Hubs, key)
-		logger.LogPrintf("已移除旧的已关闭 Hub: %s", key)
-	}
-
-	newHub, err := NewStreamHub([]string{udpAddr}, ifaces)
-	if err != nil {
-		return nil, err
-	}
-
-	// 当客户端为0时自动删除 hub
-	// 捕获当前的 ifaces 副本用于闭包
-	currentIfaces := append([]string(nil), ifaces...)
-	newHub.OnEmpty = func(h *StreamHub) {
-		m.RemoveHubSpecific(h, currentIfaces)
-	}
-
-	m.Hubs[key] = newHub
-	return newHub, nil
 }
 
 func (m *MultiChannelHub) RemoveHubSpecific(h *StreamHub, ifaces []string) {
@@ -1878,9 +1818,7 @@ func (m *MultiChannelHub) RemoveHubEx(udpAddr string, ifaces []string) {
 	delete(m.Hubs, key)
 	m.Mu.Unlock()
 
-	if !hub.IsClosed() {
-		hub.Close()
-	}
+	hub.Close()
 }
 
 // ====================
@@ -1889,6 +1827,9 @@ func (m *MultiChannelHub) RemoveHubEx(udpAddr string, ifaces []string) {
 func (h *StreamHub) UpdateInterfaces(ifaces []string) error {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
+	if h.IsClosed() {
+		return fmt.Errorf("Hub 已关闭")
+	}
 
 	var newConns []*net.UDPConn
 	var lastErr error
@@ -2029,6 +1970,9 @@ func (h *StreamHub) ResetRejoinTimer() {
 func (h *StreamHub) UpdateRejoinTimer() {
 	h.Mu.Lock()
 	defer h.Mu.Unlock()
+	if h.IsClosed() {
+		return
+	}
 
 	// 如果定时器存在，先停止它
 	if h.rejoinTimer != nil {
@@ -2143,11 +2087,7 @@ func (h *StreamHub) sendInitialToClient(client *hubClient) {
 			return
 		}
 
-		// 异步非阻塞发送
-		clientCh := client.ch
-		h.Wg.Go(func() {
-			h.sendPacketsNonBlocking(clientCh, cachedFrames)
-		})
+		h.sendPacketsNonBlocking(client, cachedFrames)
 		return
 	}
 
@@ -2157,10 +2097,10 @@ func (h *StreamHub) sendInitialToClient(client *hubClient) {
 	// PAT / PMT 优先（使用独立 procMu，避免与 RTP 热路径争用主锁 Mu）
 	h.procMu.Lock()
 	if h.patBuffer != nil {
-		packets = append(packets, NewBufferRef(h.patBuffer))
+		packets = append(packets, NewBufferRef(append([]byte(nil), h.patBuffer...)))
 	}
 	if h.pmtBuffer != nil {
-		packets = append(packets, NewBufferRef(h.pmtBuffer))
+		packets = append(packets, NewBufferRef(append([]byte(nil), h.pmtBuffer...)))
 	}
 	h.procMu.Unlock()
 
@@ -2246,9 +2186,5 @@ func (h *StreamHub) sendInitialToClient(client *hubClient) {
 		}
 	}
 
-	// 异步非阻塞发送
-	clientCh := client.ch
-	h.Wg.Go(func() {
-		h.sendPacketsNonBlocking(clientCh, packets)
-	})
+	h.sendPacketsNonBlocking(client, packets)
 }
