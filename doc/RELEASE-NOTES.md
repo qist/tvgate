@@ -11,10 +11,10 @@
 |---|---|
 | 版本 | **v3.4.12** |
 | 发布日期 | 2026-12-13 |
-| 发布提交 | `chore(release): v3.4.12`，tag `v3.4.12`（发版时创建） |
+| 发布提交 | `chore(release): v3.4.12`，tag `v3.4.12` |
 | 距上一版 | v3.4.11（2026-12-08，PHP 脚本兼容性补齐 / 仓库同步增强） |
 | 平台 | Linux / Windows / macOS / Android 共 33 个平台包 |
-| 资产 | `TVGate-<平台>-<架构>.zip` + 同名 `.dgst`（MD5/SHA1/SHA256/SHA512），共 66 个（另附可选 `.sig`） |
+| 资产 | `TVGate-<平台>-<架构>.zip` + 同名 `.dgst` + `.sig`，共 99 个 |
 | Docker | `docker.io/juestnow/tvgate:v3.4.12`、`ghcr.io/qist/tvgate:v3.4.12`（同时打 `latest`） |
 
 ---
@@ -156,11 +156,14 @@ TVGate-android-*.zip。
 - [x] 本地验证：`go build ./...`、`go vet ./...`、`go test ./...` 通过
 - [x] 本地验证：`go test -race -count=5 ./handler ./stream` 通过
 - [x] CI 已通过（`.github/workflows/ci.yml`）
-- [ ] tag `v3.4.12` 已推送，33 平台包 + `.dgst` + `.sig` 上传完成
-- [ ] Docker 镜像 `v3.4.12` / `latest` 已推送
-- [ ] Android 二进制 / APK 已发布
-- [ ] GitHub Release 标题与正文已填写（取自「一」「二」精简版）
-- [ ] 发布后抽查：Release 二进制解压后 `-version` 输出 v3.4.12；`.dgst` 与本地校验一致
+- [x] tag `v3.4.12` 已推送，33 平台包 + 33 `.dgst` + 33 `.sig` 共 99 个资产上传完成
+- [x] Docker 镜像：`juestnow/tvgate:v3.4.12` / `ghcr.io/qist/tvgate:v3.4.12` 已推送，`latest` 随 tag 更新
+- [x] Android 二进制：`android-arm64-v8a` / `android-arm32-v7a` 构建成功并上传
+- [ ] Android APK：由 `tvgate-android` 仓库按 v3.4.12 单独发布（本次未操作）
+- [x] GitHub Release 标题与正文已填写（取自「一」「二」精简版）
+- [x] 发布后抽查：Release 二进制（linux-64 包解压）实测 `-version` 输出 v3.4.12；
+      `.dgst` 中 SHA2-256 与本地 `sha256sum` 一致（75192c4d…2386）
+- [x] Docker manifest 核验：Docker Hub / GHCR 的 `v3.4.12` 多架构索引均可读取
 
 ## 六、致谢
 
