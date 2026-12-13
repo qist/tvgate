@@ -120,7 +120,7 @@ type MulticastConfig struct {
 	MulticastIfaces      []string      `yaml:"multicast_ifaces"`       // 多播网卡
 	McastRejoinInterval  time.Duration `yaml:"mcast_rejoin_interval"`  // 多播重连间隔时间
 	FccType              string        `yaml:"fcc_type"`               // FCC类型: telecom, huawei
-	FccCacheSize         int           `yaml:"fcc_cache_size"`         // FCC缓存大小，默认16384
+	FccCacheSize         int           `yaml:"fcc_cache_size"`         // FCC 缓存 TS 包数，默认 16384
 	FccListenPortMin     int           `yaml:"fcc_listen_port_min"`    // FCC监听端口范围最小值
 	FccListenPortMax     int           `yaml:"fcc_listen_port_max"`    // FCC监听端口范围最大值
 	UpstreamInterface    string        `yaml:"upstream_interface"`     // 默认上游接口

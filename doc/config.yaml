@@ -19,7 +19,7 @@ multicast:
   multicast_ifaces: [] # 组播监听网卡，留空表示默认接口 [ "eth0", "eth1" ]
   mcast_rejoin_interval: 0s # 组播重加入间隔（0=禁用；IGMP 侦听网络建议 30-120s）
   # fcc_type: telecom       # FCC 快速换台类型: telecom / huawei（留空不启用）
-  # fcc_cache_size: 16384   # FCC 缓存大小（字节）
+  # fcc_cache_size: 16384   # FCC 缓存 TS 包数（默认 16384，约 3MB）
   # fcc_listen_port_min: 40000  # FCC 监听端口范围
   # fcc_listen_port_max: 40100
   # upstream_interface: ""      # 默认上游接口
