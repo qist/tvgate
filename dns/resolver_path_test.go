@@ -90,10 +90,10 @@ func testResolver(server string, timeout time.Duration) *Resolver {
 // 用本地假 DNS 作为配置的 dns.servers，若它收到了该域名的查询，
 // 则说明解析确实落到配置的 DNS（而非跳过它走系统）。
 func TestConfiguredDNSPriorityAndUsed(t *testing.T) {
-	port := 15353
-	fake := startFakeDNSServer(t, port)
+	// 端口 0 由内核分配，避免与宿主机或其他测试占用的固定端口冲突。
+	fake := startFakeDNSServer(t, 0)
 
-	r := testResolver("127.0.0.1:15353", 0)
+	r := testResolver(fake.addr, 0)
 	host := "fake-verify.example.com"
 
 	ips, err := r.LookupIP(host)
@@ -149,8 +149,8 @@ func TestSystemFallbackWhenConfiguredDead(t *testing.T) {
 // 把本地假 DNS 写进配置，走与生产一致的 loadConfig 加载路径，端到端断言：
 // 配置被读入、客户端被构建、解析确实命中配置的那台 DNS。
 func TestDNSConfigTakesEffect(t *testing.T) {
-	const fakeSrv = "127.0.0.1:15353"
-	fake := startFakeDNSServer(t, 15353)
+	fake := startFakeDNSServer(t, 0)
+	fakeSrv := fake.addr
 
 	// 临时设置 DNS 配置，并保证测试后恢复，避免污染全局 config.Cfg
 	oldDNS := config.Cfg.DNS
