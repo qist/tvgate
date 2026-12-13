@@ -43,8 +43,9 @@ v3.4.12 — 修复组播 Hub 关闭竞态，HEAD 探测不再启动接收
 
 特别感谢 @amorphobia 提交 PR #193，提供完整的复现日志、回归测试与验证说明。
 升级：下载对应平台压缩包解压覆盖后重启；Docker 用户重新拉取镜像；旧 config.yaml 可直接使用。
-Android 用户：App（APK）由独立仓库 qist/tvgate-android 按同一版本号发布；直接用二进制则下载
-TVGate-android-*.zip。
+Android 用户：App（APK）已在 qist/tvgate-android 发布（v3.4.12，versionCode 20）：
+https://github.com/qist/tvgate-android/releases/tag/v3.4.12
+直接用二进制则下载 TVGate-android-*.zip。
 ```
 
 ## 三、完整版（用于发布公告 / 论坛 / 通知，用户可读）
@@ -122,7 +123,7 @@ TVGate-android-*.zip。
 - HEAD 语义变化是本次唯一的外部行为变更，详见上文；普通 GET 播放不受影响
 - 二进制：下载对应平台压缩包，解压覆盖后重启服务（systemd：systemctl restart tvgate）
 - Docker：docker pull juestnow/tvgate:v3.4.12（或 ghcr.io/qist/tvgate:v3.4.12），重建容器
-- Android App（APK）：独立仓库 qist/tvgate-android 发布，版本号与服务端对齐，内嵌同版本服务端
+- Android App（APK）：qist/tvgate-android 的 v3.4.12 已发布（versionCode 20，内嵌同版本服务端）
 - Android 二进制：Releases 页 TVGate-android-arm64-v8a.zip / TVGate-android-arm32-v7a.zip
 
 ### 发布校验
@@ -147,7 +148,7 @@ TVGate-android-*.zip。
 | 裸机二进制 | Releases 页 `TVGate-<平台>-<架构>.zip` | 解压覆盖 → 重启服务（`systemctl restart tvgate`） |
 | Docker | `juestnow/tvgate:v3.4.12` / `ghcr.io/qist/tvgate:v3.4.12` | 拉取新镜像 → 重建容器（config 挂载不变） |
 | Android 二进制 | Releases 页 `TVGate-android-{arm64-v8a,arm32-v7a}.zip` | 解压覆盖二进制后重启 |
-| Android App | 独立仓库 `qist/tvgate-android` 的 `TVGate-v3.4.12-{arm64,arm,x86_64}.apk` | 覆盖安装，或 App 内在线更新 |
+| Android App | `qist/tvgate-android` 的 v3.4.12 Release（`TVGate-v3.4.12-{arm64,arm,x86_64}.apk`） | 覆盖安装，或 App 内在线更新 |
 | 源码 | tag `v3.4.12` | `make linux-64`（自动构建 Web UI） |
 
 ## 五、发布核对清单（v3.4.12）
@@ -159,11 +160,13 @@ TVGate-android-*.zip。
 - [x] tag `v3.4.12` 已推送，33 平台包 + 33 `.dgst` + 33 `.sig` 共 99 个资产上传完成
 - [x] Docker 镜像：`juestnow/tvgate:v3.4.12` / `ghcr.io/qist/tvgate:v3.4.12` 已推送，`latest` 随 tag 更新
 - [x] Android 二进制：`android-arm64-v8a` / `android-arm32-v7a` 构建成功并上传
-- [ ] Android APK：由 `tvgate-android` 仓库按 v3.4.12 单独发布（本次未操作）
+- [x] Android APK：`tvgate-android` 仓库 v3.4.12 已发布（arm64 / arm / x86_64，versionCode 20，已签名）
 - [x] GitHub Release 标题与正文已填写（取自「一」「二」精简版）
 - [x] 发布后抽查：Release 二进制（linux-64 包解压）实测 `-version` 输出 v3.4.12；
       `.dgst` 中 SHA2-256 与本地 `sha256sum` 一致（75192c4d…2386）
 - [x] Docker manifest 核验：Docker Hub / GHCR 的 `v3.4.12` 多架构索引均可读取
+- [x] 本地归档：`download/TVGate-3.4.12.7z`（22 平台，80M）、`download/tvgate-android-3.4.12.zip`
+      （3 APK，38M），均已通过完整性校验
 
 ## 六、致谢
 

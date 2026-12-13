@@ -11,7 +11,7 @@
 |---|---|
 | 应用 | TVGate（Android） |
 | 版本 | v3.4.12（versionName 与内嵌服务端一致） |
-| versionCode | 以 `tvgate-android` 仓库实际值为准（需大于 v3.4.11 的 19） |
+| versionCode | 20 |
 | 日期 | 2026-12-13 |
 | 包名 | com.tvgate.app |
 | 适配 | Android 5.0 (API 21) 及以上；arm64-v8a / armeabi-v7a / x86_64 |
@@ -71,7 +71,7 @@
 
 ### 说明
 - 支持 Android 5.0 及以上；arm64-v8a / armeabi-v7a / x86_64
-- 内嵌服务端同步至 v3.4.12（覆盖安装即可升级，versionCode 以 tvgate-android 仓库为准）
+- 内嵌服务端同步至 v3.4.12（覆盖安装即可升级，versionCode 20）
 - 配置格式向后兼容，旧 config.yaml 可直接使用
 - 完整改动见 doc/CHANGELOG.md（Android 与 服务端 两段）
 ```
