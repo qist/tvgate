@@ -867,7 +867,10 @@ func (h *Handler) serveHTTP(w http.ResponseWriter, r *http.Request, ch *Channel,
 							io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 							resp.Body.Close()
 							targetURL := target.String()
-							pResp, usedPg, ferr := handler.FetchViaProxyGroup(ctx, targetURL, hdr, true, nil)
+							// 跳转目标沿用入口的内联 proxy= / 已缓存的代理组：
+							// 否则会退回域名规则或直连，目标域名在本地解析，
+							// socks5 的 resolve: remote 也就失效了。
+							pResp, usedPg, ferr := handler.FetchViaProxyGroup(ctx, targetURL, hdr, true, preferred)
 							if ferr == nil && pResp != nil {
 								if usedPg != nil && inline == nil {
 									h.storeSegGroup(ch.Key, usedPg)
