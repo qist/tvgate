@@ -259,7 +259,7 @@ func (h *StreamHub) handleMcastDataDuringTransition(bufRef *BufferRef) {
 	defer h.Mu.Unlock()
 
 	// 检查当前状态是否为MCAST_REQUESTED或MCAST_ACTIVE
-	if h.fccState != FCC_STATE_MCAST_REQUESTED && h.fccState != FCC_STATE_MCAST_ACTIVE {
+	if h.IsClosed() || (h.fccState != FCC_STATE_MCAST_REQUESTED && h.fccState != FCC_STATE_MCAST_ACTIVE) {
 		return
 	}
 
@@ -361,12 +361,7 @@ func (h *StreamHub) fccHandleMcastActive() {
 		// 将数据广播到所有客户端
 		for _, c := range clientList {
 			current.Get()
-			select {
-			case c.ch <- current:
-			default:
-				current.Put()
-				// 减少日志输出，避免日志风暴
-			}
+			h.sendPacketsNonBlocking(c, []*BufferRef{current})
 		}
 
 		// 减少引用计数
@@ -385,30 +380,21 @@ func (h *StreamHub) fccHandleMcastActive() {
 
 		// 立即关闭FCC listener
 		h.Mu.Lock()
-		if h.fccConn != nil {
-			fccConn := h.fccConn
-			h.fccConn = nil
-			h.Mu.Unlock()
-
+		fccConn := h.fccConn
+		h.fccConn = nil
+		prevState := h.fccSetStateLocked(FCC_STATE_INIT)
+		h.Mu.Unlock()
+		if fccConn != nil {
 			fccConn.Close()
-
-			// 清理剩余的缓冲数据
-			for current != nil {
-				nextToRelease := current
-				current = current.next
-				nextToRelease.Put()
-			}
-
-			prevState := h.fccSetStateLocked(FCC_STATE_INIT)
-			h.Mu.Unlock()
-			h.fccLogStateChange(prevState, FCC_STATE_INIT, "检测到IDR帧，FCC流程完成")
-			logger.LogPrintf("[FCC] 已关闭FCC连接并清理剩余缓冲数据，状态切换到INIT")
-			*clientsPtr = clientList
-			hubClientSlicePool.Put(clientsPtr)
-			return
-		} else {
-			h.Mu.Unlock()
 		}
+		// 即使 FCC 连接已关闭，也要归还尚未发送的链表引用。
+		for current != nil {
+			nextToRelease := current
+			current = current.next
+			nextToRelease.Put()
+		}
+		h.fccLogStateChange(prevState, FCC_STATE_INIT, "检测到IDR帧，FCC流程完成")
+		logger.LogPrintf("[FCC] 已关闭FCC连接并清理剩余缓冲数据，状态切换到INIT")
 	}
 
 	// 减少日志输出
@@ -621,6 +607,7 @@ func (h *StreamHub) EnableFCC(enabled bool) {
 		h.Mu.Lock()
 
 		// 清理PAT/PMT缓冲区
+		h.procMu.Lock()
 		if h.patBuffer != nil {
 			patBufferPool.Put(h.patBuffer)
 			h.patBuffer = nil
@@ -629,6 +616,7 @@ func (h *StreamHub) EnableFCC(enabled bool) {
 			pmtBufferPool.Put(h.pmtBuffer)
 			h.pmtBuffer = nil
 		}
+		h.procMu.Unlock()
 
 		// 停止并清理定时器
 		if h.fccSyncTimer != nil {
@@ -850,6 +838,7 @@ func (h *StreamHub) cleanupFCC() {
 	atomic.StoreInt32(&h.fccPendingCount, 0)
 
 	// 清理PAT/PMT缓冲区
+	h.procMu.Lock()
 	if h.patBuffer != nil {
 		patBufferPool.Put(h.patBuffer)
 		h.patBuffer = nil
@@ -858,6 +847,7 @@ func (h *StreamHub) cleanupFCC() {
 		pmtBufferPool.Put(h.pmtBuffer)
 		h.pmtBuffer = nil
 	}
+	h.procMu.Unlock()
 
 	// 关闭所有UDP连接
 	closeConn := func(conn **net.UDPConn) {
@@ -1201,7 +1191,14 @@ func (h *StreamHub) buildHuaweiFCCNatPacket(sessionID uint32) []byte {
 }
 
 func (h *StreamHub) startClientFCCListener(client *hubClient, multicastAddr *net.UDPAddr) {
-	if client == nil || client.fccConn == nil {
+	if client == nil {
+		return
+	}
+	client.mu.Lock()
+	conn := client.fccConn
+	closed := client.closed
+	client.mu.Unlock()
+	if conn == nil || closed {
 		return
 	}
 
@@ -1220,8 +1217,8 @@ func (h *StreamHub) startClientFCCListener(client *hubClient, multicastAddr *net
 			}
 
 			buf := h.BufPool.Get().([]byte)
-			_ = client.fccConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			n, _, err := client.fccConn.ReadFromUDP(buf)
+			_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			n, _, err := conn.ReadFromUDP(buf)
 			if err != nil {
 				h.BufPool.Put(buf)
 				if errors.Is(err, net.ErrClosed) {
@@ -1734,6 +1731,10 @@ func (c *hubClient) cleanupFCCResources() {
 func (c *hubClient) startClientFCCTimeoutTimer() {
 	// 如果已有定时器在运行，先停止
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
 	if c.fccTimeoutTimer != nil {
 		c.fccTimeoutTimer.Stop()
 		c.fccTimeoutTimer = nil

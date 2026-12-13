@@ -65,6 +65,17 @@ func UdpRtpHandler(w http.ResponseWriter, r *http.Request, prefix string) {
 		return
 	}
 
+	// HEAD 仅检查地址格式并返回元数据，实际出流由 GET 验证。
+	if r.Method == http.MethodHead {
+		if !validMulticastHeadHost(host) {
+			http.Error(w, "Invalid multicast address", http.StatusBadRequest)
+			return
+		}
+		stream.SetMulticastResponseHeaders(w.Header(), "video/mpeg")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	// 获取指定网卡
 	var ifaces []string
 	if s := r.URL.Query().Get("iface"); s != "" {
@@ -144,4 +155,31 @@ func UdpRtpHandler(w http.ResponseWriter, r *http.Request, prefix string) {
 	}
 
 	hub.ServeHTTP(w, r, "video/mpeg", updateActive)
+}
+
+func validMulticastHeadHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.To4() != nil && ip.IsMulticast()
+	}
+	// GET 只支持 IPv4 多播；主机名只校验语法，不执行 DNS 查询。
+	host = strings.TrimSuffix(host, ".")
+	if len(host) > 253 {
+		return false
+	}
+	hasName := false
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_', c == '-':
+				hasName = true
+			case c >= '0' && c <= '9':
+			default:
+				return false
+			}
+		}
+	}
+	return hasName
 }
