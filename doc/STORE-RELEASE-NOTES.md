@@ -10,12 +10,12 @@
 | 项 | 值 |
 |---|---|
 | 应用 | TVGate（Android） |
-| 版本 | v3.4.11（versionName 与内嵌服务端一致） |
-| versionCode | 以 `tvgate-android` 仓库实际值为准（v3.4.11 为 19） |
-| 日期 | 2026-12-08 |
+| 版本 | v3.4.12（versionName 与内嵌服务端一致） |
+| versionCode | 以 `tvgate-android` 仓库实际值为准（需大于 v3.4.11 的 19） |
+| 日期 | 2026-12-13 |
 | 包名 | com.tvgate.app |
 | 适配 | Android 5.0 (API 21) 及以上；arm64-v8a / armeabi-v7a / x86_64 |
-| 产物 | TVGate-v3.4.11-arm64.apk、TVGate-v3.4.11-arm.apk、TVGate-v3.4.11-x86_64.apk（已签名） |
+| 产物 | TVGate-v3.4.12-arm64.apk、TVGate-v3.4.12-arm.apk、TVGate-v3.4.12-x86_64.apk（已签名） |
 
 ---
 
@@ -23,53 +23,56 @@
 
 ```
 【本次更新】
-1. 内嵌服务端同步至 v3.4.11：PHP 取流脚本不再卡死，加密/编码结果与原生 PHP 一致
-2. 仓库同步新增「立即同步」按钮，可配置排除清单，支持绝对路径同步目标
-3. 反代场景自动识别 HTTPS，PHP 脚本里的地址与端口不再拼错
-4. 路径安全加固：软链预检、隐藏目录跳过、配置原子写回
+1. 内嵌服务端同步至 v3.4.12：修复组播 Hub 关闭竞态，减少换台/退出后无法播放
+2. /udp/、/rtp/ 的 HEAD 探测不再启动组播接收；HEAD 200 仅代表元数据请求被接受
+3. 播放器 302 跳转沿用频道代理组，SOCKS5 resolve: remote 在跳转后继续生效
+4. 假 DNS 测试与 CI 补强；文档补充 HEAD/fcc_cache_size/DNS 排障
 5. App 前端无改动，仅随内嵌服务端重新打包，覆盖安装即可升级
 ```
 
 ## 二、商店更新说明 · 标准版（≤ 800 字符）
 
 ```
-【v3.4.11 更新内容】
-1. PHP 兼容性补齐 — 后缀 ++/--、嵌套下标赋值不再算错，取流脚本的 while 循环
-   能正常退出；curl_multi_getcontent 带头块返回；des-ede/des-ede3 解密可用；
-   urlencode/rawurlencode 对齐 PHP，签名鉴权不再因双重编码失败
-2. PHP 语法 — header() 支持状态码（301/302），DateTime::createFromFormat 支持
-   时间戳与时区，str_replace 支持数组，数组函数支持闭包回调
-3. 仓库同步 — 新增「立即同步」按钮；sync[].exclude 排除清单（目录前缀 + 通配符）；
-   local_path 支持绝对路径，新增 sync_allowed_roots 放行合法 web 根
-4. 安全加固 — 软链逃逸校验、隐藏目录整体跳过、配置文件原子写回
-5. App 前端无改动 — 本次仅随内嵌服务端重新打包，覆盖安装即可升级
+【v3.4.12 更新内容】
+1. 组播 Hub 稳定性 — 拆分 beginClose/finishClose，最后一个客户端退出时不再等待自身；
+   并发 Close/WaitClosed 幂等；发送前检查客户端关闭状态，避免 send on closed channel
+2. FCC 缓存 — 读取改为深拷贝快照并持频道锁，避免 ring 复用撕裂数据；引用归还补齐
+3. HEAD 行为 — /udp/、/rtp/ 的 HEAD 在鉴权/地址校验后直接 200 + 直播响应头，不建 Hub、
+   不开 socket、不入组、不等首包；HEAD 200 不再代表媒体可播，外部探活请改用 GET
+4. 播放器 — 302 跳转沿用频道内联 proxy= / 已缓存代理组，修复 SOCKS5 resolve: remote
+   在跳转后失效、目标域名被本地解析
+5. 兼容性 — 配置格式向后兼容；旧 config.yaml 可直接使用
+6. App 前端无改动 — 本次仅随内嵌服务端重新打包，覆盖安装即可升级
 ```
 
 ## 三、商店更新说明 · 详细版（无字数限制，用于官网 / 论坛 / Release Notes）
 
 ```
-## v3.4.11（2026-12-08）
+## v3.4.12（2026-12-13）
 
 ### 本次亮点
-- 内嵌服务端同步至 v3.4.11：PHP 脚本兼容性补齐、仓库同步支持手动触发与排除清单
-- 反代场景自动识别 HTTPS，PHP 脚本拿到的地址/端口与浏览器一致
+- 内嵌服务端同步至 v3.4.12：组播 Hub 关闭竞态与 FCC 缓存引用修复
+- /udp/、/rtp/ 的 HEAD 探测不再启动接收；HEAD 200 不再代表媒体可播
+- 播放器 302 跳转沿用频道代理组，SOCKS5 远端解析在跳转后继续生效
 - App 前端无改动，覆盖安装即可升级
 
 ### 问题与修复
-- 现象一：内置 PHP 脚本（取流、鉴权类）请求挂住不返回，或接口一直签名失败
-  修复：后缀 ++/-- 与嵌套下标赋值生效，while 循环正常退出；urlencode/rawurlencode/
-        http_build_query 对齐 PHP 字节规则；补齐 des-ede/des-ede3 加解密
-- 现象二：脚本里 curl_multi 拿不到响应头，header() 重定向与状态码不生效
-  修复：curl_multi_getcontent 在 CURLOPT_HEADER 下返回头块+正文；header() 支持
-        replace 与状态码；DateTime::createFromFormat 支持 @时间戳与时区
-- 现象三：同步到 /opt/nginx/conf/waf 这类目录得靠相对路径绕，个别文件不想同步
-  修复：local_path 支持绝对路径 + sync_allowed_roots 放行；新增 exclude 排除清单
-        与「立即同步」按钮
+- 现象一：最后一个客户端退出后频道无法重新打开，或偶发 send on closed channel
+  修复：拆分 beginClose/finishClose，run 不再等待自身；并发 Close 幂等；发送前检查关闭状态，
+        失败时归还 BufferRef；空 Hub 回收增加 joining 计数
+- 现象二：FCC 缓存偶发花屏/撕裂，或切换后引用未释放
+  修复：ReadFrom 深拷贝快照，ReadForSession 持频道锁；PAT/PMT 初始发送深拷贝；
+        IDR 分支、pending 链表、fccMcastPending 引用完整归还
+- 现象三：/udp/、/rtp/ 的 HEAD 会创建 Hub、开 socket、入组并等待首包
+  修复：HEAD 在鉴权/地址校验后直接返回 200 + 直播响应头，不产生副作用；
+        HEAD 200 仅代表元数据请求被接受，媒体可用性请用 GET 验证
+- 现象四：解析脚本 302 后代理组未沿用，SOCKS5 resolve: remote 失效
+  修复：302 跳转目标沿用频道内联 proxy= / 已缓存代理组，目标域名继续由代理端解析
 
 ### 说明
 - 支持 Android 5.0 及以上；arm64-v8a / armeabi-v7a / x86_64
-- 内嵌服务端同步至 v3.4.11（覆盖安装即可升级，versionCode 以 tvgate-android 仓库为准）
-- 配置格式向后兼容，旧 config.yaml 可直接使用（sync[].exclude、sync_allowed_roots 可选）
+- 内嵌服务端同步至 v3.4.12（覆盖安装即可升级，versionCode 以 tvgate-android 仓库为准）
+- 配置格式向后兼容，旧 config.yaml 可直接使用
 - 完整改动见 doc/CHANGELOG.md（Android 与 服务端 两段）
 ```
 

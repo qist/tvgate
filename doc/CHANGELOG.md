@@ -8,6 +8,15 @@
 > 本仓库 `v*` tag 发布的 `TVGate-android-arm64-v8a.zip` / `TVGate-android-arm32-v7a.zip`
 > 是可直接运行或内嵌的服务端二进制；APK 由独立仓库构建，内嵌同版本服务端。
 
+### v3.4.12
+
+```
+1、内嵌服务端同步至 v3.4.12 — 组播 Hub 关闭竞态修复、/udp/ 与 /rtp/ 的 HEAD 不再启动接收、
+   播放器 302 跳转沿用频道代理组（详见服务端 v3.4.12 条目）
+2、App 前端无改动 — APK 由 tvgate-android 仓库按同一版本号重新打包，覆盖安装即可升级；
+   versionCode 以该仓库实际值为准
+```
+
 ### v3.4.11
 
 ```
@@ -381,6 +390,30 @@
 ---
 
 ## 服务端 (tvgate)
+
+### v3.4.12
+
+```
+1、组播 Hub 关闭竞态 — 拆分 beginClose/finishClose，最后一个客户端退出时不再等待自身；
+   并发 Close/WaitClosed 幂等，closeDone 保证清理完成后再返回；finishClose 用 defer 关闭
+   closeDone，清理 panic 时等待者也不会永久阻塞
+2、关闭与发送协调 — sendPacketsNonBlocking 与客户端关闭共用 client.mu，避免向已关闭 channel
+   发送；初始缓存/FCC 缓存发送失败时归还 BufferRef；fccMcastPending、IDR 分支、PAT/PMT 缓冲
+   引用完整归还
+3、FCC 缓存安全 — TsRingBuffer.ReadFrom 改为深拷贝快照，ReadForSession 全程持频道锁；
+   PAT/PMT 初始发送同样深拷贝，避免 ring 复用破坏已读数据
+4、管理器与空 Hub — 替换旧 Hub 前 WaitClosed；OnEmpty 只移除自身；新增 joining 计数，
+   回收空 Hub 前确认没有在途入队；入队前取消也会兜底回收空 Hub
+5、HEAD 行为 — /udp/、/rtp/ 的 HEAD 在鉴权/地址校验后直接 200 + 直播响应头，不建 Hub、
+   不开 socket、不入组、不等首包；HEAD 200 不再代表媒体可播，依赖旧行为的客户端需改用 GET
+6、播放器 — 302 跳转沿用频道内联 proxy= / 已缓存代理组，修复 SOCKS5 resolve: remote 在跳转后
+   失效、目标域名被本地解析；新增 SOCKS5 远端解析回归测试
+7、测试与 CI — 假 DNS 测试改用内核分配端口；新增 GitHub Actions：go build、go vet、
+   handler/stream 竞态测试与全量测试
+8、文档与依赖 — HEAD 行为与 fcc_cache_size 单位修正、127.0.0.1:53 排障、Linux 内核参数调优；
+   golang.org/x/sys 0.51.0、golang.org/x/crypto 0.60.0
+9、兼容性 — 配置格式向后兼容；HEAD 语义变化见第 5 条
+```
 
 ### v3.4.11
 
