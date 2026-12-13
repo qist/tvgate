@@ -558,3 +558,96 @@ func TestLiveRegressionCanceledBeforeJoinClosesEmptyHub(t *testing.T) {
 		t.Error("canceled first viewer channel remained open")
 	}
 }
+
+func TestLiveRegressionUnknownRemovalClosesEmptyHub(t *testing.T) {
+	h := newLiveRegressionHub()
+	defer h.Close()
+	closed := make(chan struct{})
+	h.OnEmpty = func(*StreamHub) { close(closed) }
+	h.Wg.Go(h.run)
+
+	h.RemoveCh <- "never-registered"
+
+	waitLiveRegression(t, closed, "empty hub leaked after an unregistered client left")
+	h.WaitClosed()
+}
+
+func TestLiveRegressionClosedClientKeepsQueuedPeer(t *testing.T) {
+	h := newLiveRegressionHub()
+	defer h.Close()
+	closed := make(chan struct{})
+	h.OnEmpty = func(*StreamHub) { close(closed) }
+
+	dropped := &hubClient{connID: "dropped", ch: make(chan *BufferRef, 1), closed: true}
+	peer := &hubClient{connID: "peer", ch: make(chan *BufferRef, 4)}
+	h.AddCh <- dropped
+	h.AddCh <- peer
+	h.Wg.Go(h.run)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.Mu.RLock()
+		joined := h.Clients[peer.connID] == peer
+		h.Mu.RUnlock()
+		if joined {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queued peer was not registered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-closed:
+		t.Fatal("hub closed while a queued peer was joining")
+	default:
+	}
+
+	h.RemoveCh <- peer.connID
+	waitLiveRegression(t, closed, "last peer removal did not close the hub")
+	h.WaitClosed()
+}
+
+func TestLiveRegressionCanceledJoinBeforeRegisterClosesEmptyHub(t *testing.T) {
+	h := newLiveRegressionHub()
+	defer h.Close()
+	// 无缓冲 AddCh 保证请求只能走 r.Context() 取消分支。
+	h.AddCh = make(chan *hubClient)
+	closed := make(chan struct{})
+	h.OnEmpty = func(*StreamHub) { close(closed) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &liveRegressionRequestContext{Context: ctx, entered: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodGet, "/udp/233.252.0.1:5140", nil).WithContext(observed)
+	w := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() { h.ServeHTTP(w, req, "video/mpeg", nil); close(served) }()
+
+	waitLiveRegression(t, observed.entered, "request did not reach the join select")
+	cancel()
+	waitLiveRegression(t, served, "canceled join did not abort")
+
+	h.Wg.Go(h.run)
+	waitLiveRegression(t, closed, "canceled join before registration leaked the hub")
+	h.WaitClosed()
+	if len(h.AddCh) != 0 {
+		t.Error("canceled join retained a pending client")
+	}
+}
+
+func TestLiveRegressionFinishCloseSignalsWaitersOnPanic(t *testing.T) {
+	h := newLiveRegressionHub()
+	h.OnEmpty = func(*StreamHub) { panic("on-empty panic") }
+
+	func() {
+		defer func() { _ = recover() }()
+		h.Close()
+	}()
+
+	select {
+	case <-h.closeDone:
+	default:
+		t.Fatal("closeDone was not closed when cleanup panicked")
+	}
+}

@@ -193,6 +193,7 @@ type hubClient struct {
 type StreamHub struct {
 	Mu             sync.RWMutex
 	addMu          sync.RWMutex // 协调客户端入队与关闭清理
+	joining        atomic.Int32 // 已通过关闭检查、尚未完成入队或退出的请求数
 	procMu         sync.Mutex   // 保护 RTP 处理状态（rtpSequenceMap/rtpBuffer/lastCCArr/patBuffer/pmtBuffer），与主锁 Mu 解耦
 	Clients        map[string]*hubClient
 	AddCh          chan *hubClient
@@ -1058,7 +1059,8 @@ func (h *StreamHub) run() {
 			client.mu.Unlock()
 			if alreadyClosed {
 				started := false
-				if len(h.Clients) == 0 {
+				// AddCh 里可能还排着刚加入的客户端，先让它们入队，避免误关整个 Hub。
+				if len(h.Clients) == 0 && len(h.AddCh) == 0 && h.joining.Load() == 0 {
 					started = h.beginClose()
 				}
 				h.Mu.Unlock()
@@ -1129,6 +1131,16 @@ func (h *StreamHub) run() {
 					}
 					return
 				}
+			} else if len(h.Clients) == 0 && len(h.AddCh) == 0 && h.joining.Load() == 0 {
+				// 客户端在入队前就退出时不会进入 Clients，这里兜底关闭空 Hub，
+				// 避免 UDP socket 和后台 goroutine 永久泄漏。
+				logger.LogPrintf("所有客户端已断开，准备关闭频道: %s", h.AddrList[0])
+				started := h.beginClose()
+				h.Mu.Unlock()
+				if started {
+					go h.finishClose()
+				}
+				return
 			}
 			h.Mu.Unlock()
 			if shouldDisableFCC {
@@ -1268,6 +1280,7 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 		http.Error(w, "Hub closed", http.StatusServiceUnavailable)
 		return
 	}
+	h.joining.Add(1)
 
 	// 检查URL参数中是否包含fcc参数，决定是否启用FCC
 	fccParam := r.URL.Query().Get("fcc")
@@ -1372,14 +1385,21 @@ func (h *StreamHub) ServeHTTP(w http.ResponseWriter, r *http.Request, contentTyp
 	select {
 	case h.AddCh <- client:
 		h.addMu.RUnlock()
+		h.joining.Add(-1)
 	case <-h.ctx.Done():
 		h.addMu.RUnlock()
+		h.joining.Add(-1)
 		h.closeClient(client)
 		http.Error(w, "Hub closed", http.StatusServiceUnavailable)
 		return
 	case <-r.Context().Done():
 		h.addMu.RUnlock()
+		remaining := h.joining.Add(-1)
 		h.closeClient(client)
+		// 没有其他正在入队的请求时，通知 run 兜底关闭可能已空的 Hub。
+		if remaining == 0 {
+			removeClientNonBlocking(h, connID)
+		}
 		return
 	}
 
@@ -1528,6 +1548,9 @@ func (h *StreamHub) Close() {
 }
 
 func (h *StreamHub) finishClose() {
+	// 无论清理过程是否 panic，都必须通知 Waiter，避免 WaitClosed 永久阻塞。
+	defer close(h.closeDone)
+
 	// 先等待正在入队的请求退出，之后不会再有新的 AddCh 发送或 Wg 注册。
 	h.addMu.Lock()
 	h.Mu.Lock()
@@ -1595,7 +1618,6 @@ drainClients:
 	if onEmpty != nil {
 		onEmpty(h)
 	}
-	close(h.closeDone)
 }
 
 // WaitClosed 等待 Hub 完全关闭并释放所有资源。
