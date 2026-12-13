@@ -1,0 +1,148 @@
+# ============================================================
+# TVGate Linux 内核参数调优
+# 用法：
+#   sudo cp 99-tvgate-sysctl.txt /etc/sysctl.d/99-tvgate.conf
+#   sudo sysctl --system
+#   如果 sysctl 不支持 --system：
+#   sudo sysctl -p /etc/sysctl.d/99-tvgate.conf
+#
+# 适用：CentOS 7 / 16GB RAM / 8 核 / 数万并发
+# 重要：只保留这一个文件，删除其他 sysctl 文件中的同名旧值，
+#       否则后加载的配置会覆盖这里的调优值。
+# ============================================================
+
+# ---------- 文件描述符 ----------
+fs.file-max = 2097152
+fs.nr_open = 1048576
+fs.inotify.max_user_instances = 4096
+fs.inotify.max_user_watches = 131072
+fs.inotify.max_queued_events = 16384
+
+# ---------- 内存 ----------
+vm.min_free_kbytes = 262144
+# 有 Redis 且开启 swap 时建议 1；纯内存可保留 0
+vm.swappiness = 0
+vm.dirty_ratio = 10
+vm.dirty_background_ratio = 5
+vm.dirty_writeback_centisecs = 500
+vm.dirty_expire_centisecs = 3000
+vm.vfs_cache_pressure = 100
+vm.max_map_count = 1048576
+# 有 Redis：保留 1（Redis fork/COW 依赖）；无 Redis/ES 才建议 0
+vm.overcommit_memory = 1
+vm.zone_reclaim_mode = 0
+vm.panic_on_oom = 0
+vm.oom_kill_allocating_task = 0
+
+# ---------- 内核 / 安全 ----------
+# 主机已有；安全要求高时可改为 0
+kernel.sysrq = 1
+kernel.core_uses_pid = 1
+kernel.perf_event_paranoid = 2
+kernel.randomize_va_space = 2
+
+# ---------- 网络核心 ----------
+net.core.somaxconn = 65535
+net.core.netdev_max_backlog = 32768
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 65536
+net.core.wmem_default = 65536
+net.core.optmem_max = 524288
+# CentOS 7 若提示 fq_codel 不可用，改回 pfifo_fast（并确认 modprobe sch_fq_codel）
+net.core.default_qdisc = fq_codel
+net.core.netdev_budget = 300
+
+# ---------- TCP ----------
+net.ipv4.tcp_rmem = 4096 65536 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+net.ipv4.tcp_max_tw_buckets = 131072
+net.ipv4.tcp_max_syn_backlog = 65535
+net.ipv4.tcp_max_orphans = 65536
+net.ipv4.tcp_syn_retries = 3
+net.ipv4.tcp_synack_retries = 3
+net.ipv4.tcp_fin_timeout = 15
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.tcp_timestamps = 1
+net.ipv4.tcp_sack = 1
+net.ipv4.tcp_window_scaling = 1
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_keepalive_time = 600
+net.ipv4.tcp_keepalive_probes = 3
+net.ipv4.tcp_keepalive_intvl = 15
+net.ipv4.tcp_orphan_retries = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.ip_local_port_range = 10240 65000
+# net.ipv4.ip_local_reserved_ports = 40000-40100
+
+# ---------- UDP ----------
+net.ipv4.udp_rmem_min = 65536
+net.ipv4.udp_wmem_min = 65536
+
+# ---------- conntrack（CentOS 7 启用 firewalld/iptables/NAT 时）----------
+# 先确认模块已加载：lsmod | grep nf_conntrack
+# net.netfilter.nf_conntrack_max = 1048576
+# net.netfilter.nf_conntrack_tcp_timeout_established = 3600
+
+# ---------- 邻居 / 路由 ----------
+net.ipv4.neigh.default.gc_stale_time = 120
+net.ipv4.route.gc_timeout = 100
+net.ipv4.conf.all.arp_announce = 2
+net.ipv4.conf.default.arp_announce = 2
+net.ipv4.conf.lo.arp_announce = 2
+# 仅多网卡/非对称路由使用；单网卡建议改为 1
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0
+net.unix.max_dgram_qlen = 1024
+
+# tcp_mem / udp_mem 单位是页（4KB），不要照抄字节数。
+# 16GB 机器建议不手写，交给内核按内存自动计算。
+
+# ============================================================
+# 如果内存更小（8GB），将上面的对应项替换为：
+# vm.min_free_kbytes = 131072
+# fs.file-max = 1048576
+# fs.nr_open = 524288
+# fs.inotify.max_user_watches = 65536
+# net.core.netdev_max_backlog = 16384
+# net.ipv4.tcp_max_tw_buckets = 65536
+# net.ipv4.tcp_max_orphans = 32768
+# net.core.rmem_default = 32768
+# net.core.wmem_default = 32768
+# net.ipv4.tcp_rmem = 4096 32768 8388608
+# net.ipv4.tcp_wmem = 4096 32768 8388608
+# ============================================================
+
+# ============================================================
+# 不要加入以下项：
+# fs.quota.free_dquots = 0        # 只读计数器，sysctl 会报错
+# net.ipv4.route.flush = 1        # 一次性触发器，不是持久参数
+# net.core.message_cost = 5       # netlink 专用
+# net.core.message_burst = 10     # netlink 专用
+# kernel.sem = ...                # TVGate 不用 SysV 信号量
+# kernel.shmmax / kernel.shmall   # 不用 SysV 共享内存；shmall 单位是页
+# ============================================================
+
+# ============================================================
+# CentOS 7 注意事项：
+# - 先检查 /etc/sysctl.conf 是否已有同名旧值，避免覆盖
+# - 3.10 内核可能没有 net.core.busy_poll / busy_read，本文件已移除
+# - 若 net.core.default_qdisc 不存在，删除该行或改 pfifo_fast
+# - 开启 firewalld 时按需启用上面的 conntrack 项
+# ============================================================
+
+# ============================================================
+# Redis 额外注意事项（非 sysctl）：
+# 1. 关闭透明大页 THP：
+#    echo never > /sys/kernel/mm/transparent_hugepage/enabled
+#    并写入 /etc/rc.local 或 systemd unit，确保重启后生效
+# 2. 给 Redis 设置 maxmemory，避免和 TVGate 抢内存
+# 3. 如开启 swap，vm.swappiness 建议 1；纯内存可保留 0
+# 4. Redis tcp-backlog 建议 >= 511（当前 somaxconn=65535 足够）
+# ============================================================
+
+# systemd 服务还需要：
+# LimitNOFILE=524288（至少 262144）
+# 修改后执行：
+# systemctl daemon-reload
+# systemctl restart TVGate
