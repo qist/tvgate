@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "./Checkbox";
 import * as api from "@/api/backupCenter";
-import type { BackupItem } from "@/api/backupCenter";
+import type { BackupItem, BackupRoot } from "@/api/backupCenter";
 import { isElevated } from "@/api/elevate";
 import { ElevateDialog } from "@/components/ElevateDialog";
 
@@ -19,6 +19,8 @@ function fmtSize(n: number): string {
 export function BackupCenterPage() {
   const navigate = useNavigate();
   const [items, setItems] = useState<BackupItem[]>([]);
+  const [roots, setRoots] = useState<BackupRoot[]>([]);
+  const [rootIdx, setRootIdx] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -44,8 +46,27 @@ export function BackupCenterPage() {
   }, [notify]);
 
   useEffect(() => {
-    load();
+    let alive = true;
+    (async () => {
+      const rs = await api.roots();
+      if (!alive) return;
+      setRoots(rs);
+      if (rs.length > 0) {
+        api.setRootIndex(rs[0].index);
+        setRootIdx(rs[0].index);
+      }
+      await load();
+    })();
+    return () => {
+      alive = false;
+    };
   }, [load]);
+
+  const switchRoot = (i: number) => {
+    api.setRootIndex(i);
+    setRootIdx(i);
+    load();
+  };
 
   const allSelected = items.length > 0 && items.every((i) => selected.has(i.name));
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.name)));
@@ -162,6 +183,24 @@ export function BackupCenterPage() {
       )}
 
       {needElevate && <ElevateDialog onDone={onElevated} onClose={() => setNeedElevate(false)} />}
+
+      {roots.length > 0 && (
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 text-xs text-muted-foreground">扫描目录</span>
+          <select
+            className="h-8 min-w-0 flex-1 rounded border bg-background px-2 text-xs sm:max-w-md"
+            value={rootIdx}
+            onChange={(e) => switchRoot(Number(e.target.value))}
+            title={roots.find((r) => r.index === rootIdx)?.path}
+          >
+            {roots.map((rt) => (
+              <option key={rt.index} value={rt.index}>
+                {rt.label} · {rt.path}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-0">

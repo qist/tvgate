@@ -104,6 +104,39 @@ func ValidateSyncRoot(raw string, allowedRoots []string) error {
 	return nil
 }
 
+// ResolveSyncLocalRoot 把同步配置的 local_path 解析为本地目标绝对路径：
+//   - 空串或 "." 表示 php docroot 本身；
+//   - 相对路径以 docRoot 为锚点，必须落在 docRoot 内（防 ../ 穿越）；
+//   - 绝对路径直接使用，但必须通过 ValidateSyncRoot：拒绝 /、/etc、/root、
+//     /usr 等系统/敏感目录与隐藏目录；/usr/share/nginx/html 这类合法 web 根
+//     需先加入 sync_allowed_roots（allowedRoots）放行。
+//
+// web 的备份中心与 sync 引擎共用这一份解析，避免两边对“同步目录”的理解不一致。
+func ResolveSyncLocalRoot(localPath, docRoot string, allowedRoots []string) (string, error) {
+	lp := strings.TrimSpace(localPath)
+	if lp == "" || lp == "." {
+		if docRoot == "" {
+			return "", fmt.Errorf("php docroot 为空")
+		}
+		return filepath.Clean(docRoot), nil
+	}
+	if filepath.IsAbs(lp) {
+		root := filepath.Clean(lp)
+		if err := ValidateSyncRoot(root, allowedRoots); err != nil {
+			return "", fmt.Errorf("local_path 不安全: %v", err)
+		}
+		return root, nil
+	}
+	if docRoot == "" {
+		return "", fmt.Errorf("php docroot 为空，无法解析相对 local_path")
+	}
+	root := filepath.Join(docRoot, lp)
+	if root != docRoot && !strings.HasPrefix(root, docRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("local_path 不在 docroot 内: %s", localPath)
+	}
+	return root, nil
+}
+
 // ValidateSyncRootAncestor 只校验同步目标“最近已存在祖先”的真实路径是否命中
 // 硬禁区（/etc、/root、/proc 等），用于 MkdirAll 之前防止软链把目录建到系统位置。
 // 宽泛的 /usr、/opt 等限制不在此处生效（最终目标仍由 ValidateSyncRoot 校验）。

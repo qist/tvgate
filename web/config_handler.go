@@ -247,6 +247,9 @@ func (h *ConfigHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc(webPath+"api/code/unzip", h.cookieAuth(h.requireSafeDocRoot(h.handleCodeUnzip)))
 
 	// 备份文件中心（下载/恢复敏感：需二次授权）
+	// roots 含 docroot、php.allowed_roots 与已配置的同步目标目录，
+	// 同步在 docroot 之外生成的 .bak. 也能在这里管理。
+	mux.HandleFunc(webPath+"api/backup/roots", h.cookieAuth(h.requireSafeDocRoot(h.handleBackupRoots)))
 	mux.HandleFunc(webPath+"api/backup/list", h.cookieAuth(h.requireSafeDocRoot(h.handleBackupList)))
 	mux.HandleFunc(webPath+"api/backup/restore", h.cookieAuth(h.requireElevated(h.requireSafeDocRoot(h.handleBackupRestore))))
 	mux.HandleFunc(webPath+"api/backup/delete", h.cookieAuth(h.requireElevated(h.requireSafeDocRoot(h.handleBackupDelete))))

@@ -113,33 +113,10 @@ func syncLabel(s *config.SyncConfig) string {
 //   - 相对路径以 php docroot 为锚点，必须落在 docroot 内（防 ../ 穿越）
 //   - 绝对路径直接使用（如 /opt/nginx/conf/waf、/usr/share/nginx/html/x），
 //     默认沿用 docroot 安全规则；allowedRoots 中的目录前缀可额外放行
+//
+// 具体规则在 config.ResolveSyncLocalRoot，web 备份中心复用同一实现。
 func resolveLocalRoot(localPath, docRoot string, allowedRoots []string) (string, error) {
-	lp := strings.TrimSpace(localPath)
-	if lp == "" || lp == "." {
-		if docRoot == "" {
-			return "", fmt.Errorf("php docroot 为空")
-		}
-		return filepath.Clean(docRoot), nil
-	}
-	if filepath.IsAbs(lp) {
-		root := filepath.Clean(lp)
-		// 绝对路径允许写任意业务目录，但必须沿用项目对 PHP docroot 的同一套
-		// 安全规则：拒绝 /、系统/敏感目录（/etc、/usr、/proc、/root 等）、
-		// 隐藏目录（.ssh/.git/.gnupg）、配置文件与程序本体所在的祖先目录。
-		// /usr/share/nginx/html 这类合法 web 根可通过 sync_allowed_roots 放行。
-		if err := config.ValidateSyncRoot(root, allowedRoots); err != nil {
-			return "", fmt.Errorf("local_path 不安全: %v", err)
-		}
-		return root, nil
-	}
-	if docRoot == "" {
-		return "", fmt.Errorf("php docroot 为空，无法解析相对 local_path")
-	}
-	root := filepath.Join(docRoot, lp)
-	if root != docRoot && !strings.HasPrefix(root, docRoot+string(filepath.Separator)) {
-		return "", fmt.Errorf("local_path 不在 docroot 内: %s", localPath)
-	}
-	return root, nil
+	return config.ResolveSyncLocalRoot(localPath, docRoot, allowedRoots)
 }
 
 // preflightAbsoluteRoot 在 MkdirAll 之前校验绝对 local_path 最近已存在祖先的真实路径，

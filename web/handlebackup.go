@@ -25,7 +25,7 @@ func (h *ConfigHandler) handleBackupList(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
@@ -95,7 +95,7 @@ func (h *ConfigHandler) handleBackupRestore(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
@@ -149,7 +149,7 @@ func (h *ConfigHandler) handleBackupDelete(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
@@ -189,7 +189,7 @@ func (h *ConfigHandler) handleBackupBatchDelete(w http.ResponseWriter, r *http.R
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
@@ -238,7 +238,7 @@ func (h *ConfigHandler) handleBackupDownload(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
@@ -274,7 +274,7 @@ func (h *ConfigHandler) handleBackupCleanup(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	root, rootErr := h.codeRootForRequest(r)
+	root, rootErr := h.backupRootForRequest(r)
 	if rootErr != nil {
 		http.Error(w, rootErr.Error(), http.StatusBadRequest)
 		return
