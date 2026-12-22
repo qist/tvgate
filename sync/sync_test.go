@@ -146,6 +146,80 @@ func TestSyncOnceDelete(t *testing.T) {
 	}
 }
 
+// TestSyncDeleteBranchRecreatedRenamedFiles 分支删除后以同名重建、代码文件名变化
+// （例如 gh-pages 静态站构建产物哈希换名）：delete=true 时旧文件必须删除。
+func TestSyncDeleteBranchRecreatedRenamedFiles(t *testing.T) {
+	root := t.TempDir()
+	localRoot := filepath.Join(root, "tvbox")
+	os.MkdirAll(localRoot, 0755)
+
+	fc := newFakeClient(map[string]string{
+		"_nuxt/old-a.js": "old-a",
+		"_nuxt/old-b.js": "old-b",
+		"index.html":     "old",
+	})
+	sm := newTestManager(localRoot, fc, true)
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟远端分支删除并以同名重建：旧文件全部换名为新哈希文件
+	fc.content = map[string]string{
+		"_nuxt/new-a.js": "new-a",
+		"_nuxt/new-b.js": "new-b",
+		"index.html":     "new",
+	}
+	fc.sha = map[string]string{}
+	for p, c := range fc.content {
+		fc.sha[p] = computeGitBlobSHA([]byte(c))
+	}
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []string{"_nuxt/old-a.js", "_nuxt/old-b.js"} {
+		if _, err := os.Stat(filepath.Join(localRoot, old)); !os.IsNotExist(err) {
+			t.Fatalf("旧文件 %s 应随远端删除而清理", old)
+		}
+	}
+	for _, p := range []string{"_nuxt/new-a.js", "_nuxt/new-b.js", "index.html"} {
+		if _, err := os.Stat(filepath.Join(localRoot, p)); err != nil {
+			t.Fatalf("新文件 %s 应同步存在: %v", p, err)
+		}
+	}
+}
+
+// TestSyncDeleteCleansUntrackedStaleFiles delete=true 时，即使旧文件未写入 manifest
+// （首次同步 / manifest 丢失 / 旧分支遗留），也要按镜像语义清理；protect/exclude 仍保留。
+func TestSyncDeleteCleansUntrackedStaleFiles(t *testing.T) {
+	root := t.TempDir()
+	localRoot := filepath.Join(root, "tvbox")
+	os.MkdirAll(filepath.Join(localRoot, "_nuxt"), 0755)
+	os.WriteFile(filepath.Join(localRoot, "_nuxt", "legacy.js"), []byte("legacy"), 0644)
+	os.WriteFile(filepath.Join(localRoot, "keep.txt"), []byte("keep"), 0644)
+	os.WriteFile(filepath.Join(localRoot, "local.tmp"), []byte("tmp"), 0644)
+
+	fc := newFakeClient(map[string]string{"_nuxt/new.js": "new"})
+	sm := newTestManager(localRoot, fc, true)
+	sm.cfg.Protect = []string{"keep.txt"}
+	sm.cfg.Exclude = []string{"*.tmp"}
+	sm.cfg.Backup = boolPtr(false)
+	if err := sm.syncOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "_nuxt", "legacy.js")); !os.IsNotExist(err) {
+		t.Fatal("未跟踪的旧文件 legacy.js 应被删除")
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "_nuxt", "new.js")); err != nil {
+		t.Fatalf("新文件应同步存在: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "keep.txt")); err != nil {
+		t.Fatalf("protect 内文件不应被删除: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(localRoot, "local.tmp")); err != nil {
+		t.Fatalf("exclude 内文件不应被删除: %v", err)
+	}
+}
+
 func TestSyncOnceProtect(t *testing.T) {
 	root := t.TempDir()
 	localRoot := filepath.Join(root, "tvbox")

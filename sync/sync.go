@@ -386,6 +386,11 @@ func (s *SyncManager) syncOnce(ctx context.Context) error {
 		}
 		delete(manifest.Files, path)
 	}
+	// 6.1 delete=true 时按镜像语义清理本地残留：
+	// 分支删除重建 / 强制推送后，旧代码文件（如带哈希的构建产物）换名，
+	// 可能不在 manifest 中（首次同步、manifest 丢失、旧配置遗留），
+	// 仅遍历 manifest 无法删掉它们，这里一并清理（protect/exclude/隐藏文件/.bak 仍跳过）。
+	s.deleteStaleLocal(remoteFiles, manifest, result)
 
 	// 6.5 统计孤立文件（本地有、远端无，且不在 protect 内）→ 记日志供核对
 	isolated := s.isolatedFiles(remoteFiles)
@@ -496,6 +501,8 @@ func (s *SyncManager) syncFromArchive(ctx context.Context, manifest *Manifest) e
 		}
 		delete(manifest.Files, path)
 	}
+	// delete=true 时同样清理未跟踪的本地残留（分支重建/文件换名等）
+	s.deleteStaleLocal(remoteFiles, manifest, result)
 
 	// 孤立文件报告
 	isolated := s.isolatedFiles(remoteFiles)
@@ -525,6 +532,22 @@ func computeGitBlobSHA(content []byte) string {
 	fmt.Fprintf(h, "blob %d\x00", len(content))
 	h.Write(content)
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// deleteStaleLocal 在 delete=true 时按镜像语义清理本地存在、远端不存在的文件。
+// manifest 跟踪的路径已由 toDelete 处理；这里补删未跟踪的残留文件，
+// 例如分支删除后重建、文件改名为新的哈希文件名时遗留的旧文件。
+// protect / exclude / 隐藏文件 / .bak 备份 / manifest 仍由 isolatedFiles 跳过。
+func (s *SyncManager) deleteStaleLocal(remoteFiles map[string]string, manifest *Manifest, result *ApplyResult) {
+	if !deleteEnabled(s.cfg) {
+		return
+	}
+	for _, path := range s.isolatedFiles(remoteFiles) {
+		if err := ApplyDelete(s.localRoot, s.cfg, path, result); err != nil {
+			continue
+		}
+		delete(manifest.Files, path)
+	}
 }
 
 // isolatedFiles 枚举本地 localRoot 下的文件，返回远端树中不存在的本地私有文件（仅用于报告）。

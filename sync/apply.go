@@ -144,6 +144,10 @@ func backupEnabled(cfg *config.SyncConfig) bool {
 	return cfg != nil && cfg.Backup != nil && *cfg.Backup
 }
 
+func deleteEnabled(cfg *config.SyncConfig) bool {
+	return cfg != nil && cfg.Delete != nil && *cfg.Delete
+}
+
 func copyFile(src, dst string) error {
 	b, err := os.ReadFile(src)
 	if err != nil {

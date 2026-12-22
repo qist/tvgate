@@ -57,7 +57,7 @@ sync:
 | `local_path` | string | `tvbox` | 本地目标目录：相对路径以 php docroot 为锚点（`.` = docroot 根，`tvbox` = docroot/tvbox）；绝对路径直接使用（如 `/opt/nginx/conf/waf`） |
 | `only_php` | bool | `false` | 是否只同步 PHP 文件（`.php` / `.phtml` / `.php3` / `.php4` / `.inc`） |
 | `backup` | bool | `true` | 覆盖 / 删除本地文件前备份为 `.bak.<时间戳>` |
-| `delete` | bool | `false` | 远端已删除的文件，本地是否也删除 |
+| `delete` | bool | `false` | 远端已删除的文件，本地是否也删除；开启后按镜像语义同时清理本地未跟踪的残留文件（如分支删除重建、构建产物哈希换名后的旧文件；仍跳过 protect / exclude / 隐藏文件 / `.bak`） |
 | `protect` | string 列表 | 空 | 本地保护清单（相对 `local_path`，支持目录前缀），永不覆盖、永不删除 |
 | `exclude` | string 列表 | 空 | 同步排除清单（相对同步内容根，支持目录前缀与 `*` / `?` 通配符），命中文件/目录不下载、不覆盖、不删除，也不写入 manifest |
 | `timeout` | duration | `15s` | 单次 API / 下载请求超时 |
@@ -107,7 +107,8 @@ sync:
 - **增量对比**：基于 `git blob sha` 对比，只拉变更（新 / 改），未变化跳过
 - **整仓归档降级**：变更多 / 首次同步时下载整仓 tar.gz（公开仓库走 codeload 直连，不占 `api.github.com` 未认证 60 次/小时限额），本地计算 git blob sha 对比；增量树 API 限流时自动降级归档
 - **安全**：覆盖前 `simplePHPCheck` 校验 PHP 语法；`.bak.<时间戳>` 备份；路径穿越防护；归档解压防穿越
-- **孤立文件报告**：每次同步列出"本地有、远端无"的文件（跳过 protect / exclude / `.bak` / 隐藏文件），供核对设备私有文件
+- **删除同步（delete）**：开启后远端已删除的文件本地也删除，并同步清理本地未跟踪的旧残留（例如 gh-pages 静态站重建后哈希文件名变化、分支删除重建后旧文件遗留）；`protect` / `exclude` / 隐藏文件 / `.bak` 备份永不删除
+- **孤立文件报告**：每次同步列出"本地有、远端无"的文件（跳过 protect / exclude / `.bak` / 隐藏文件），供核对设备私有文件（`delete: false` 时这些文件仅报告、保留）
 - **排除清单（exclude）**：命中文件/目录完全跳过（不下载、不覆盖、不删除），并从 manifest 移除；支持目录前缀（`vendor/`）与通配符（`*.tmp`、`cache/*`），适合远程仓库里存在但本机不需要的内容
 - **路径安全**：相对 `local_path` 必须落在 php docroot 内；绝对 `local_path`（如 `/opt/nginx/conf/waf`）沿用 docroot 的安全规则——拒绝 `/`、`/etc`、`/usr`、`/root` 等系统/敏感目录、隐藏目录（`.ssh`/`.git`）以及配置文件/程序本体所在目录，并在创建前后解析符号链接；每个写入文件还会再次做符号链接归位校验，防止目录软链把内容带出同步目录
 - **手动同步**：Web 同步页每个仓库右侧「立即同步」按钮，按已保存配置立即执行一次（接口 `POST /api/sync/run`），与定时循环串行执行
