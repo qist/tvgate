@@ -1,7 +1,7 @@
 # 第三方组件声明（THIRD-PARTY-NOTICES）
 
-本项目主体以 Mozilla Public License 2.0（MPL-2.0）协议开源，第三方组件仍按其
-各自许可条款执行。下列组件在分发时需要单独说明其许可与来源。
+本项目主体以 MIT + No Capture License 1.1（MITNC-1.1，source-available，非 OSI 开源）
+协议授权，第三方组件仍按其各自许可条款执行。下列组件在分发时需要单独说明其许可与来源。
 
 ## 1. FFmpeg（WASM 软解后端）
 
@@ -44,7 +44,7 @@
 
 | 组件 | 位置 | 许可 |
 | --- | --- | --- |
-| 项目播放引擎 | `ui/src/media-engine/` | MPL-2.0 |
+| 项目播放引擎 | `ui/src/media-engine/` | MITNC-1.1 |
 | FFmpeg WASM 软解后端 | `ui/src/media-engine/wasm/` | LGPL-2.1-or-later |
 | 历史播放引擎与 UI 外壳 | `ui/src/playback-engine/` 及历史外壳组件 | 已移除 / 已重写，不分发 |
 

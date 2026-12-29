@@ -344,9 +344,10 @@ server {
 
 ## 许可证
 
-- 本项目主体以 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）协议开源。
-- **播放引擎 `ui/src/media-engine/`**：clean-room 自研实现，同样以 [MITNC-1.0](LICENSE) 协议开源；旧版 `ui/src/playback-engine/`（基于 GPL 上游 rtp2httpd 的派生代码）已整体移除——源码中不再包含任何 GPL 派生代码，也无对旧引擎目录的 `import` 依赖（零依赖已核验，可在本仓库以 `grep -rIn -E "from .*playback-engine" ui/src/media-engine --include='*.ts'` 复现：命中为空；源码注释中少量 `playback-engine` 字样仅为历史溯源说明，非代码包含）。
+- 本项目主体以 [MITNC-1.1](LICENSE)（MIT + No Capture，source-available，非 OSI 开源）协议授权。
+- **播放引擎 `ui/src/media-engine/`**：clean-room 自研实现，同样以 [MITNC-1.1](LICENSE) 协议授权；旧版 `ui/src/playback-engine/`（基于 GPL 上游 rtp2httpd 的派生代码）已整体移除——源码中不再包含任何 GPL 派生代码，也无对旧引擎目录的 `import` 依赖（零依赖已核验，可在本仓库以 `grep -rIn -E "from .*playback-engine" ui/src/media-engine --include='*.ts'` 复现：命中为空；源码注释中少量 `playback-engine` 字样仅为历史溯源说明，非代码包含）。
 - **软解后端 FFmpeg（WASM）**：`ui/src/media-engine/wasm/` 构建时链接裁剪的 FFmpeg 库（LGPL-2.1+，未启用任何 GPL 组件），以独立 `.wasm` 资源分发（等同动态链接）；其源码获取与构建方式见 `ui/src/media-engine/wasm/Makefile` 与 `ui/src/media-engine/wasm/README.md`。
+- **历史贡献**：PR #193（`e571d36`、`ffdc1a5`）在 MPL-2.0 时期合入，其相关部分继续按 MPL-2.0 授权。
 - **第三方组件许可与历史 GPL 引擎移除说明**：见 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES)。
 
 ---
