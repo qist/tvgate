@@ -9,26 +9,26 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **v3.4.13** |
+| 版本 | **v3.5.0** |
 | 发布日期 | 2026-12-31 |
-| 发布提交 | `chore(release): v3.4.13`，tag `v3.4.13` |
+| 发布提交 | `chore(release): v3.5.0`，tag `v3.5.0` |
 | 距上一版 | v3.4.12（2026-12-13，组播 Hub 关闭竞态 / HEAD 行为修复） |
 | 平台 | Linux / Windows / macOS / Android 共 33 个平台包 |
 | 资产 | `TVGate-<平台>-<架构>.zip` + 同名 `.dgst` + `.sig`，共 99 个 |
-| Docker | `docker.io/juestnow/tvgate:v3.4.13`、`ghcr.io/qist/tvgate:v3.4.13`（同时打 `latest`） |
+| Docker | `docker.io/juestnow/tvgate:v3.5.0`、`ghcr.io/qist/tvgate:v3.5.0`（同时打 `latest`） |
 
 ---
 
 ## 一、GitHub Release 标题 / 一句话摘要
 
 ```
-v3.4.13 — 新增对外台标与 XMLTV EPG 接口，修复 cron 启动崩溃与 EPG 大源丢源
+v3.5.0 — 新增对外台标与 XMLTV EPG 接口，修复 cron 启动崩溃与 EPG 大源丢源
 ```
 
 ## 二、GitHub Releases 正文 · 精简版（用户可读）
 
 ```
-### v3.4.13 更新内容
+### v3.5.0 更新内容
 1. 对外台标接口 — /api/player/logo?ch= 与 /api/player/logo/<频道名>、/api/player/logos；
    本地台标直出、外链 302，多台标来源（TXT 内嵌 logo= 多行 / player.logo / player.logos）
    按序探测，缺失自动回退；支持 &format=json
@@ -48,7 +48,7 @@ Android 用户：二进制包下载 TVGate-android-*.zip；APK 随 qist/tvgate-a
 ## 三、完整版（用于发布公告 / 论坛 / 通知，用户可读）
 
 ```
-## TVGate v3.4.13（2026-12-31）
+## TVGate v3.5.0（2026-12-31）
 
 本次为 H5 播放器对外接口、EPG 稳定性与后台易用性更新，配置格式向后兼容，可直接覆盖升级。
 
@@ -79,7 +79,7 @@ Android 用户：二进制包下载 TVGate-android-*.zip；APK 随 qist/tvgate-a
 
 ### 兼容性与升级
 - 旧 config.yaml 可直接使用；新增接口沿用 global_auth 全局令牌校验
-- 裸机二进制解压覆盖后重启；Docker 重新拉取 v3.4.13 镜像；Android 二进制包同名升级
+- 裸机二进制解压覆盖后重启；Docker 重新拉取 v3.5.0 镜像；Android 二进制包同名升级
 ```
 
 ## 四、下载与升级（发布核对用）
@@ -87,17 +87,17 @@ Android 用户：二进制包下载 TVGate-android-*.zip；APK 随 qist/tvgate-a
 | 部署方式 | 获取方式 | 升级步骤 |
 |---|---|---|
 | 裸机二进制 | Releases 页 `TVGate-<平台>-<架构>.zip` | 解压覆盖 → 重启服务（`systemctl restart tvgate`） |
-| Docker | `juestnow/tvgate:v3.4.13` / `ghcr.io/qist/tvgate:v3.4.13` | 拉取新镜像 → 重建容器（config 挂载不变） |
+| Docker | `juestnow/tvgate:v3.5.0` / `ghcr.io/qist/tvgate:v3.5.0` | 拉取新镜像 → 重建容器（config 挂载不变） |
 | Android 二进制 | Releases 页 `TVGate-android-{arm64-v8a,arm32-v7a}.zip` | 解压覆盖二进制后重启 |
-| Android App | `qist/tvgate-android` 的 v3.4.13 Release | 覆盖安装，或 App 内在线更新 |
-| 源码 | tag `v3.4.13` | `make linux-64`（自动构建 Web UI） |
+| Android App | `qist/tvgate-android` 的 v3.5.0 Release | 覆盖安装，或 App 内在线更新 |
+| 源码 | tag `v3.5.0` | `make linux-64`（自动构建 Web UI） |
 
-## 五、发布核对清单（v3.4.13）
+## 五、发布核对清单（v3.5.0）
 
 - [x] 全量测试、go vet、handler/stream/player 竞态测试通过
 - [x] govulncheck 无已知漏洞；生产依赖 npm audit 无漏洞
-- [x] 版本号 config/version 已更新为 v3.4.13
-- [ ] tag `v3.4.13` 已推送，33 平台包 + `.dgst` + `.sig` 上传完成
-- [ ] Docker 镜像 `v3.4.13` / `latest` 已推送
+- [x] 版本号 config/version 已更新为 v3.5.0
+- [ ] tag `v3.5.0` 已推送，33 平台包 + `.dgst` + `.sig` 上传完成
+- [ ] Docker 镜像 `v3.5.0` / `latest` 已推送
 - [ ] Android APK 已由 `tvgate-android` 仓库同步发布
-- [ ] 发布后抽查 linux-64 `-version` 输出 v3.4.13
+- [ ] 发布后抽查 linux-64 `-version` 输出 v3.5.0
