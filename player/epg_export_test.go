@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qist/tvgate/config"
@@ -28,8 +29,8 @@ func TestServeEPGXMLExport(t *testing.T) {
 	bank := NewEPGBank()
 	installXMLTV(t, bank, src)
 	mgr := &Manager{
-		epg:     bank,
-		order:   []*Channel{{Key: "k1", Name: "CCTV1", TVGID: "a1", Group: "央视"}},
+		epg:      bank,
+		order:    []*Channel{{Key: "k1", Name: "CCTV1", TVGID: "a1", Group: "央视"}},
 		channels: map[string]*Channel{"k1": {Key: "k1", Name: "CCTV1", TVGID: "a1", Group: "央视"}},
 	}
 	h := NewHandler(mgr)
@@ -124,5 +125,40 @@ func TestXMLTVProgrammeTimesCrossDay(t *testing.T) {
 	}
 	if !strings.HasPrefix(stop, "20260902003000") {
 		t.Fatalf("跨天 stop 应为次日: %q", stop)
+	}
+}
+
+// 完整导出不得在请求路径批量抓取模板源（公共接口防放大）；单频道 ?ch= 才按需查模板。
+func TestEPGXMLFullExportNoTemplateAmplification(t *testing.T) {
+	no := false
+	config.Cfg.HTTP.InsecureSkipVerify = &no
+	config.Cfg.HTTP.DisableKeepAlives = &no
+	var hits int32
+	tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Write([]byte(`<tv><programme start="08:00" stop="09:00" channel="1"><title>模板节目</title></programme></tv>`))
+	}))
+	defer tpl.Close()
+	tplURL := tpl.URL + "?ch={name}&date={date}"
+	mgr := &Manager{
+		epgSource: EPGSource{Type: "template", URL: tplURL},
+		epgTpls:   []string{tplURL},
+		epg:       NewEPGBank(),
+		order:     []*Channel{{Key: "k1", Name: "模板台", Group: "默认"}},
+		channels:  map[string]*Channel{"k1": {Key: "k1", Name: "模板台", Group: "默认"}},
+	}
+	h := NewHandler(mgr)
+	rr := httptest.NewRecorder()
+	h.ServeEPGXML(rr, httptest.NewRequest("GET", "/api/player/epg.xml", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("全量导出应 200, got %d", rr.Code)
+	}
+	if atomic.LoadInt32(&hits) != 0 {
+		t.Fatalf("完整导出不应批量请求模板源, hits=%d", hits)
+	}
+	rrCh := httptest.NewRecorder()
+	h.ServeEPGXML(rrCh, httptest.NewRequest("GET", "/api/player/epg.xml?ch="+url.QueryEscape("模板台")+"&date=20260901", nil))
+	if rrCh.Code != http.StatusOK || atomic.LoadInt32(&hits) == 0 || !strings.Contains(rrCh.Body.String(), "模板节目") {
+		t.Fatalf("单频道导出应能查询模板源: code=%d hits=%d body=%s", rrCh.Code, hits, rrCh.Body.String())
 	}
 }

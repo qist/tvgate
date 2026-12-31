@@ -32,6 +32,13 @@ type xmltvDocument struct {
 	Programmes    []xmltvProgramme `xml:"programme"`
 }
 
+type epgXMLCacheEntry struct {
+	body []byte
+	at   time.Time
+}
+
+const epgXMLCacheTTL = 2 * time.Minute
+
 // ServeEPGXML GET /api/player/epg.xml 与 /api/player/epg.xml.gz
 func (h *Handler) ServeEPGXML(w http.ResponseWriter, r *http.Request) {
 	if !h.requireToken(w, r) {
@@ -47,15 +54,26 @@ func (h *Handler) ServeEPGXML(w http.ResponseWriter, r *http.Request) {
 	if dateRaw != "" {
 		dateFilter = normalizeEPGDate(dateRaw)
 	}
+	gzipOut := strings.HasSuffix(strings.ToLower(r.URL.Path), ".gz")
+	cacheKey := ""
+	if chFilter == "" {
+		cacheKey = requestBaseURL(r) + "\x00" + dateFilter + "\x00" + strconv.FormatBool(gzipOut)
+		h.epgXMLCacheMu.Lock()
+		if e, ok := h.epgXMLCache[cacheKey]; ok && time.Since(e.at) < epgXMLCacheTTL {
+			body := e.body
+			h.epgXMLCacheMu.Unlock()
+			writeEPGXMLResponse(w, gzipOut, body)
+			return
+		}
+		h.epgXMLCacheMu.Unlock()
+	}
 	doc := h.buildXMLTV(r.Context(), r, chFilter, dateFilter)
-	body, err := xml.Marshal(doc)
+	raw, err := xml.Marshal(doc)
 	if err != nil {
 		http.Error(w, "build xmltv failed", http.StatusInternalServerError)
 		return
 	}
-	body = append([]byte(xml.Header), body...)
-	gzipOut := strings.HasSuffix(strings.ToLower(r.URL.Path), ".gz")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	body := append([]byte(xml.Header), raw...)
 	if gzipOut {
 		var buf bytes.Buffer
 		zw := gzip.NewWriter(&buf)
@@ -67,14 +85,31 @@ func (h *Handler) ServeEPGXML(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "gzip failed", http.StatusInternalServerError)
 			return
 		}
+		body = buf.Bytes()
+	}
+	if cacheKey != "" {
+		h.epgXMLCacheMu.Lock()
+		if len(h.epgXMLCache) > 32 {
+			h.epgXMLCache = make(map[string]epgXMLCacheEntry)
+		}
+		if h.epgXMLCache == nil {
+			h.epgXMLCache = make(map[string]epgXMLCacheEntry)
+		}
+		h.epgXMLCache[cacheKey] = epgXMLCacheEntry{body: body, at: time.Now()}
+		h.epgXMLCacheMu.Unlock()
+	}
+	writeEPGXMLResponse(w, gzipOut, body)
+}
+
+func writeEPGXMLResponse(w http.ResponseWriter, gzipOut bool, body []byte) {
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	if gzipOut {
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", `inline; filename="epg.xml.gz"`)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(buf.Bytes())
-		return
+	} else {
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.Header().Set("Content-Disposition", `inline; filename="epg.xml"`)
 	}
-	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Content-Disposition", `inline; filename="epg.xml"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }
@@ -141,28 +176,14 @@ func (h *Handler) buildXMLTV(ctx context.Context, r *http.Request, chFilter, dat
 		if usedIDs[id] {
 			id = firstNonEmpty(c.Name, c.TVGName, c.TVGID, c.Key)
 		}
-		var progs []Program
-		progDate := dateFilter
+		// 完整导出只使用已加载的 XMLTV 库（已合并多源），不在请求路径上按频道批量
+		// 请求模板源：公共接口不能因一次请求放大成上千次外网抓取。模板源通过
+		// ?ch= 单频道导出按需查询（serveEPGQuery 支持模板 + XMLTV 互补）。
+		progs := h.mgr.EPG().AllPrograms(keys...)
 		if dateFilter != "" {
-			progs = h.serveEPGQuery(ctx, c.TVGID, c.Name, dateFilter)
-			if isPlaceholderSchedule(progs) {
-				progs = nil
-			}
-		} else {
-			progs = h.mgr.EPG().AllPrograms(keys...)
-			if len(progs) == 0 {
-				// XMLTV 库没有该频道时用模板源补齐（只取今天，避免把一次导出放大成
-				// 每频道×多天的批量外网请求；单独按频道查询仍可指定 date）。
-				if tpls := h.mgr.EPGTemplates(); len(tpls) > 0 {
-					progDate = time.Now().Format("20060102")
-					progs = h.mergeTemplateEPGs(ctx, tpls, c.Name, progDate)
-					if isPlaceholderSchedule(progs) {
-						progs = nil
-					}
-				}
-			}
+			progs = filterProgrammesByDate(progs, dateFilter)
 		}
-		addChannel(id, uniqueNonEmpty([]string{c.Name, c.TVGName}), progDate, progs)
+		addChannel(id, uniqueNonEmpty([]string{c.Name, c.TVGName}), dateFilter, progs)
 	}
 
 	// 补上已加载 XMLTV 中未被订阅覆盖的频道（对外 EPG 服务可查询更多频道）。

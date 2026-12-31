@@ -127,7 +127,7 @@ logo=https://logo.example.com/{name}.png
 | `/api/player/channels` | 频道列表 API：`{"list":[{key,name,group,scheme,tvgId,tvgName,tvgLogo,epgType}],"epgSource":{kind,template,logo}}` |
 | `/api/player/epg?key=<key>&date=YYYYMMDD` | EPG 节目单 API（播放器内部用法）：频道用不透明 `key`（与 `/player/<key>` 同源）定位，服务端内部换算 tvg-id/频道名查源；`{"programs":[{from,to,title}],"name":..,"date":..}`（`from`/`to` 为 XMLTV 原样时间串）。`date` 可省略（默认今天）且容忍 `YYYY-MM-DD` / `YYYY/MM/DD` / `YYYYMMDD`；key 未登记返回 `403`，`key`/`ch` 都缺返回 `400` |
 | `/api/player/epg?ch=<频道名或tvg-id>&date=YYYYMMDD` | EPG 节目单 API（**对外标准用法**）：按频道名（或 XMLTV channel id）查询，**不要求**是本机订阅里的频道，因此可把本机当 EPG 源提供给其它播放器/系统（`name=` 为同义参数）。响应为 112114 形态：`date`（`YYYY-MM-DD`）、`channel_name`（回显查询名）、`url`（本机 Host）、`epg_data:[{title,start,end,desc}]`（时间为当天本地 `HH:MM`）。受全局 token 保护（同其它 `/api`） |
-| `/api/player/epg.xml`、`/api/player/epg.xml.gz` | **XMLTV 直出接口**：完整 XMLTV（`xml` 未压缩 / `xml.gz` gzip，可直接填 M3U `x-tvg-url`）；`ch=`/`name=` 只导出单个频道（模板源也可查）、`date=YYYYMMDD` 限定日期（完整导出省略则输出全部已加载日期）。受全局 token 保护（同其它 `/api`） |
+| `/api/player/epg.xml`、`/api/player/epg.xml.gz` | **XMLTV 直出接口**：完整 XMLTV（`xml` 未压缩 / `xml.gz` gzip，可直接填 M3U `x-tvg-url`；来自已加载的整份 XMLTV 多源合并，带 2 分钟缓存）；`ch=`/`name=` 只导出单个频道（模板源也可查）、`date=YYYYMMDD` 限定日期（完整导出省略则输出全部已加载日期）。受全局 token 保护（同其它 `/api`） |
 | `/api/player/logo?ch=<频道名或tvg-id>` | **对外台标接口（多源合并）**：按频道名/tvg-id/`key=` 解析台标；本地 `logo_dir`/频道自带本地台标直出图片，外部台标 302 跳转；频道自带外链及多台标来源（`logo` 多值 + `logos`）按序探测，404/410 自动回退下一个。追加 `&format=json` 返回 `{name,logo}` |
 | `/api/player/logo/<频道名>` | 台标接口路径式别名（等价 `?ch=<频道名>`；末尾常见图片扩展名会自动剥离） |
 | `/api/player/logos` | 当前订阅全部频道的台标清单 JSON：`{list:[{key,name,group,tvgId,tvgName,logo,api}]}`，`api` 即按频道名查询的对外台标接口地址 |
@@ -205,7 +205,7 @@ player:
 
 `/api/player/epg.xml` 与 `/api/player/epg.xml.gz` 直接输出标准 XMLTV（`<tv><channel/><programme/>`）：
 
-- 完整导出：以当前订阅频道为骨架，匹配已加载的整份 XMLTV 源（多来源合并、同 start 取靠前来源），并补入 XMLTV 中未被订阅覆盖的频道；某频道只有模板源时按今天补拉模板（占位节目单不输出）。
+- 完整导出：以当前订阅频道为骨架，匹配已加载的整份 XMLTV 源（多来源合并、同 start 取靠前来源），并补入 XMLTV 中未被订阅覆盖的频道（占位节目单不输出）；不在导出请求中批量抓取模板源（模板源请用 `?ch=` 单频道导出）。
 - 单频道导出：`?ch=<频道名或tvg-id>`（`name=` 同义）走与 `/api/player/epg?ch=` 相同的查询链（模板源/XMLTV 源互补），`date=YYYYMMDD` 缺省今天。
 - `date=YYYYMMDD`（或 `YYYY-MM-DD`）可限定日期；完整导出省略时输出全部已加载日期。模板源的 `HH:MM` 会按日期自动补全为 `YYYYMMDDHHMMSS ±hhmm`，跨天自动顺延到次日。
 - 可直接用于 M3U：`#EXTM3U x-tvg-url="http://<host>/api/player/epg.xml.gz"`（启用 global_auth 时需带令牌参数）。

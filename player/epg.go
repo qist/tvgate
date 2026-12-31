@@ -174,9 +174,15 @@ func fetchEPGBody(client *http.Client, rawURL string) []byte {
 		logger.LogPrintf("❌ [player] EPG 拉取失败: HTTP %d (%s)", resp.StatusCode, rawURL)
 		return nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	const maxRawBody = 64 << 20
+	const maxInflatedBody = 128 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRawBody+1))
 	if err != nil {
 		logger.LogPrintf("❌ [player] EPG 读取失败: %v (%s)", err, rawURL)
+		return nil
+	}
+	if len(body) > maxRawBody {
+		logger.LogPrintf("❌ [player] EPG 响应过大(>%dMB): %s", maxRawBody>>20, rawURL)
 		return nil
 	}
 	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
@@ -185,10 +191,14 @@ func fetchEPGBody(client *http.Client, rawURL string) []byte {
 			logger.LogPrintf("❌ [player] EPG gzip 解压失败: %v (%s)", err, rawURL)
 			return nil
 		}
-		body, err = io.ReadAll(zr)
+		body, err = io.ReadAll(io.LimitReader(zr, maxInflatedBody+1))
 		zr.Close()
 		if err != nil {
 			logger.LogPrintf("❌ [player] EPG gzip 读取失败: %v (%s)", err, rawURL)
+			return nil
+		}
+		if len(body) > maxInflatedBody {
+			logger.LogPrintf("❌ [player] EPG 解压后过大(>%dMB): %s", maxInflatedBody>>20, rawURL)
 			return nil
 		}
 	}

@@ -51,6 +51,10 @@ type Handler struct {
 	// 同一地址连续失败到上限后进入冷却期，冷却期内直接返回错误、不再打上游。
 	// 客户端反复重拉同一个坏分片时（14s 一轮、永不放弃），这层是唯一的止停点。
 	failures sync.Map // "key|地址" -> *failStreak
+	// epgXMLCache: 完整 XMLTV 导出缓存（按 host/date/gzip 缓存 2 分钟），避免公共
+	// 接口被高频请求反复做全量遍历 + 序列化 + gzip 造成 CPU/内存放大。
+	epgXMLCacheMu sync.Mutex
+	epgXMLCache   map[string]epgXMLCacheEntry
 }
 
 // failStreak 记录同一「频道 + 上游地址」的连续失败次数与冷却截止时刻。
