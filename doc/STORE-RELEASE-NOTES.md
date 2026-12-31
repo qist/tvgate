@@ -15,7 +15,7 @@
 | 日期 | 2026-12-31 |
 | 包名 | com.tvgate.app |
 | 适配 | Android 5.0 (API 21) 及以上；arm64-v8a / armeabi-v7a / x86_64 |
-| 产物 | TVGate-v3.5.0-arm64.apk、TVGate-v3.5.0-arm.apk、TVGate-v3.5.0-x86_64.apk（待 App 仓库打包） |
+| 产物 | TVGate-v3.5.0-arm64.apk、TVGate-v3.5.0-arm.apk、TVGate-v3.5.0-x86_64.apk（已签名并发布） |
 
 ---
 

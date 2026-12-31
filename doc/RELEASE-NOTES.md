@@ -97,7 +97,7 @@ Android 用户：二进制包下载 TVGate-android-*.zip；APK 随 qist/tvgate-a
 - [x] 全量测试、go vet、handler/stream/player 竞态测试通过
 - [x] govulncheck 无已知漏洞；生产依赖 npm audit 无漏洞
 - [x] 版本号 config/version 已更新为 v3.5.0
-- [ ] tag `v3.5.0` 已推送，33 平台包 + `.dgst` + `.sig` 上传完成
-- [ ] Docker 镜像 `v3.5.0` / `latest` 已推送
-- [ ] Android APK 已由 `tvgate-android` 仓库同步发布
+- [x] tag `v3.5.0` 已推送，33 平台包 + `.dgst` + `.sig` 共 99 个资产上传完成
+- [x] Docker 镜像 `v3.5.0` / `latest` 已推送（Docker Hub + GHCR）
+- [x] Android APK 已由 `tvgate-android` 仓库同步发布（v3.5.0，versionCode 21，arm64/arm/x86_64）
 - [ ] 发布后抽查 linux-64 `-version` 输出 v3.5.0
