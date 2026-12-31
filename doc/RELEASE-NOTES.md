@@ -1,177 +1,103 @@
 # 服务端（二进制）发布说明
 
 > 命名与用法：与 `doc/STORE-RELEASE-NOTES.md`（Android 应用市场）配套；本文件按**最新一次服务端发布**维护，
-> 每次发版替换正文与顶部版本表。三档文案分别对应 **GitHub Releases 一键摘要 / Release 正文 / 完整说明**。
-> 本次为组播稳定性与兼容性更新：修复 Hub 关闭竞态与缓存引用问题，调整 `/udp/`、`/rtp/` 的 HEAD 行为，
-> 并修复播放器 302 跳转后的代理组沿用。
+> 每次发版替换正文与顶部版本表。
+> 本次为 H5 播放器对外接口与 EPG 稳定性更新：新增对外台标与 XMLTV EPG 接口（多来源合并回退）、
+> 修复 cron 越界启动 panic 与 EPG 大源超时丢源，并同步备份中心/仓库同步增强与许可证回退 MPL-2.0。
 
 ## 本次发布
 
 | 项 | 值 |
 |---|---|
-| 版本 | **v3.4.12** |
-| 发布日期 | 2026-12-13 |
-| 发布提交 | `chore(release): v3.4.12`，tag `v3.4.12` |
-| 距上一版 | v3.4.11（2026-12-08，PHP 脚本兼容性补齐 / 仓库同步增强） |
+| 版本 | **v3.4.13** |
+| 发布日期 | 2026-12-31 |
+| 发布提交 | `chore(release): v3.4.13`，tag `v3.4.13` |
+| 距上一版 | v3.4.12（2026-12-13，组播 Hub 关闭竞态 / HEAD 行为修复） |
 | 平台 | Linux / Windows / macOS / Android 共 33 个平台包 |
 | 资产 | `TVGate-<平台>-<架构>.zip` + 同名 `.dgst` + `.sig`，共 99 个 |
-| Docker | `docker.io/juestnow/tvgate:v3.4.12`、`ghcr.io/qist/tvgate:v3.4.12`（同时打 `latest`） |
+| Docker | `docker.io/juestnow/tvgate:v3.4.13`、`ghcr.io/qist/tvgate:v3.4.13`（同时打 `latest`） |
 
 ---
 
 ## 一、GitHub Release 标题 / 一句话摘要
 
 ```
-v3.4.12 — 修复组播 Hub 关闭竞态，HEAD 探测不再启动接收
+v3.4.13 — 新增对外台标与 XMLTV EPG 接口，修复 cron 启动崩溃与 EPG 大源丢源
 ```
 
 ## 二、GitHub Releases 正文 · 精简版（用户可读）
 
 ```
-### v3.4.12 更新内容
-1. 组播 Hub 关闭竞态 — 最后一个客户端退出时不再等待自身；拆分 beginClose/finishClose，
-   并发 Close/WaitClosed 幂等，清理完成后才返回；清理过程 panic 也会唤醒等待者
-2. 关闭与发送协调 — 发送前检查客户端关闭状态，避免 send on closed channel；
-   初始缓存/FCC 缓存发送失败时归还引用；IDR 分支、pending 链表、PAT/PMT 缓冲完整归还
-3. FCC 缓存 — 读取改为深拷贝快照，ReadForSession 全程持频道锁，避免 ring 复用撕裂已读数据
-4. HEAD 行为 — /udp/、/rtp/ 的 HEAD 在鉴权/地址校验后直接 200 + 直播响应头，
-   不建 Hub、不开 socket、不入组、不等首包；HEAD 200 不再代表媒体可播，外部探活请改用 GET
-5. 播放器 — 302 跳转沿用频道内联 proxy= / 已缓存代理组，SOCKS5 resolve: remote 不再在跳转后失效
-6. 稳定性补强 — 空 Hub 回收增加 joining 计数，避免误关正在入队的客户端；入队前取消也会回收空 Hub
-7. 测试与 CI — 假 DNS 测试改用内核分配端口；新增 CI：build、vet、handler/stream 竞态测试、全量测试
-8. 文档与依赖 — 补充 HEAD/fcc_cache_size/DNS 排障与 Linux 内核调优；x/sys 0.51.0、x/crypto 0.60.0
+### v3.4.13 更新内容
+1. 对外台标接口 — /api/player/logo?ch= 与 /api/player/logo/<频道名>、/api/player/logos；
+   本地台标直出、外链 302，多台标来源（TXT 内嵌 logo= 多行 / player.logo / player.logos）
+   按序探测，缺失自动回退；支持 &format=json
+2. XMLTV EPG 接口 — /api/player/epg.xml 与 epg.xml.gz，合并当前订阅频道与已加载
+   多来源 XMLTV（同 start 去重、靠前来源优先），支持 ?ch= 单频道与 ?date= 过滤
+3. EPG 拉取修复 — 多来源并发抓取、大源超时放宽至 3 分钟并记录失败日志，gzip 解压
+   上限 128MB；修复 30s 超时导致大源被静默丢弃
+4. 定时任务 — 修复 cron 日字段位表越界（31 日 / 启动 panic）
+5. 备份中心与同步 — 备份目录支持 PHP 多目录与同步目标；delete=true 清理本地残留文件
+6. 许可证 — 主体许可回退为 MPL-2.0，同步更新 README / THIRD-PARTY-NOTICES
+7. 依赖升级与安全 — x/crypto、x/net、quic-go、gortsplib；govulncheck 未发现漏洞
 
-特别感谢 @amorphobia 提交 PR #193，提供完整的复现日志、回归测试与验证说明。
 升级：下载对应平台压缩包解压覆盖后重启；Docker 用户重新拉取镜像；旧 config.yaml 可直接使用。
-Android 用户：App（APK）已在 qist/tvgate-android 发布（v3.4.12，versionCode 20）：
-https://github.com/qist/tvgate-android/releases/tag/v3.4.12
-直接用二进制则下载 TVGate-android-*.zip。
+Android 用户：二进制包下载 TVGate-android-*.zip；APK 随 qist/tvgate-android 同步版本发布。
 ```
 
 ## 三、完整版（用于发布公告 / 论坛 / 通知，用户可读）
 
 ```
-## TVGate v3.4.12（2026-12-13）
+## TVGate v3.4.13（2026-12-31）
 
-本次重点修复组播 Hub 的生命周期与缓存引用问题，解决最后一个客户端退出后关闭无法完成、
-偶发 send on closed channel、首包通知丢失等稳定性问题；同时调整 /udp/、/rtp/ 的 HEAD 行为，
-并修复播放器 302 跳转后代理组未沿用的问题。配置格式向后兼容，可直接覆盖升级。
+本次为 H5 播放器对外接口、EPG 稳定性与后台易用性更新，配置格式向后兼容，可直接覆盖升级。
 
-### 修复一：组播 Hub 关闭竞态
+### 新增：对外台标接口（多来源合并）
+- /api/player/logo?ch=<频道名或 tvg-id>（支持 name/id/tvg-id/key 参数，&format=json 返回 JSON）
+- /api/player/logo/<频道名> 路径式别名；/api/player/logos 批量清单
+- 解析优先级：频道自身 tvg-logo → 本地 logo_dir → 多台标模板（订阅 TXT 的 logo= 多行优先，
+  配置 player.logo 多值 / player.logos 追加）；当前来源 404/410 自动回退下一个，403/5xx
+  作为兜底保留；本地台标直出图片，外链 302 跳转
+- 模板支持 {name} / {id} 占位符；按源站实际地址书写（常见带 .png）
 
-问题：
-- 最后一个客户端退出时，run 循环同步调用 Close，而 Close 等待包含 run 自身的 WaitGroup，
-  关闭永远无法完成，表现为换台/退出后频道无法重新打开、socket 不释放
-- 初始缓存和部分 FCC 缓存发送未与客户端关闭协调，可能触发 send on closed channel
-- 首包、关闭及请求取消的条件变量通知存在丢失窗口
+### 新增：XMLTV EPG 接口
+- /api/player/epg.xml 与 /api/player/epg.xml.gz：输出标准 XMLTV
+- 完整导出：以当前订阅频道为骨架匹配已加载 XMLTV 多来源（同一 start 去重，靠前来源优先），
+  补入未被订阅覆盖的频道；带 2 分钟缓存，不在请求路径批量请求模板源
+- 单频道导出：?ch=/name= 走模板源 + XMLTV 互补查询；?date=YYYYMMDD 可限定日期
 
-修复：
-- 拆分 beginClose（标记关闭、取消 ctx、唤醒等待者）与 finishClose（等待在途请求、
-  清理客户端与 socket、等待后台 goroutine、回调 OnEmpty、关闭 closeDone）
-- run 的退出路径改为由独立 goroutine 执行 finishClose，不再自己等自己
-- 并发 Close / WaitClosed 幂等，closeDone 保证资源清理完成后才返回；
-  finishClose 使用 defer 关闭 closeDone，清理 panic 时等待者也不会永久阻塞
-- sendPacketsNonBlocking 与客户端关闭共用 client.mu，发送失败时归还当前及剩余 BufferRef
-- 新增 joining 计数：回收空 Hub 前确认没有在途入队，避免误关刚加入的客户端；
-  客户端在入队前取消时也会通知 run 兜底回收空 Hub
+### 修复：EPG 拉取与定时任务
+- EPG 多来源并发拉取；单源超时由 30s 放宽到 3 分钟并输出读取/超大/解压失败日志；
+  gzip 解压后限制 128MB，避免慢源被静默丢弃与解压炸弹
+- 定时任务 cron 日字段位表 31→32 并补边界保护，修复每月 31 日/启动时 panic
 
-### 修复二：FCC 缓存与引用归还
-
-- TsRingBuffer.ReadFrom 改为深拷贝快照，避免 ring 复用或换出后破坏已读数据
-- ReadForSession 全程持频道锁，保护会话 ReadSeq；PAT/PMT 初始发送同样深拷贝
-- IDR 分支无论 FCC 连接是否存在，都归还剩余链表引用并复位状态
-- EnableFCC / cleanupFCC 使用 procMu 保护 PAT/PMT 缓冲；fccMcastPending 与客户端关闭统一清理
-- 管理器替换旧 Hub 时先 WaitClosed 再创建新实例；OnEmpty 只移除自身，避免误删新实例
-
-### 变更：HEAD 不再启动组播接收
-
-/udp/ 与 /rtp/ 的 HEAD 请求在原有全局鉴权、地址及端口检查后，直接返回 200 与 GET 共用的
-直播响应头，不创建 Hub、不打开 UDP socket、不加入组播、不等待首包。
-
-兼容性说明：
-- HEAD 200 仅表示元数据请求被接受，不再代表媒体可播；依赖旧 HEAD 行为判断出流是否就绪的
-  外部客户端需要改用 GET
-- IPv4 多播字面量按当前 GET 的支持范围校验；原生及带 zone 的 IPv6 字面量被拒绝
-- 主机名只检查语法，不执行 DNS 查询；网卡、FCC 和实际出流可用性由 GET 验证
-- 仓库内未发现依赖组播 HEAD 判断媒体就绪的客户端逻辑
-
-### 修复三：播放器 302 跳转沿用代理组
-
-- 解析脚本返回 302 后，跳转目标原先以空代理组重新匹配域名规则，匹配不到就直连，
-  导致频道内联 proxy= 失效、SOCKS5 的 resolve: remote 在跳转后失效
-- 现在跳转目标沿用入口的内联 proxy= / 已缓存代理组，目标域名继续由代理端解析
-- 新增 SOCKS5 远端解析回归测试，确认 resolve: remote 时请求携带域名而不是本地解析后的 IP
-
-### 测试与 CI
-
-- 新增 handler / stream 回归测试：完整关闭、并发 Close/WaitClosed、缓存发送与退出、
-  引用归还、首包及取消通知、管理器替换、HEAD 鉴权顺序与无副作用
-- 新增 FCC 缓存与 Hub 生命周期回归测试，覆盖 ring 复用、并发会话读取、IDR 分支等
-- 假 DNS 测试改用内核分配端口，避免固定 15353 在 WSL/宿主占用时必然失败
-- 新增 GitHub Actions：go build、go vet、handler/stream 竞态测试、全量测试
-
-### 文档与依赖
-
-- doc/MULTICAST.md：补充 HEAD 行为说明，修正 fcc_cache_size 单位为 TS 包数（默认 16384，约 3MB）
-- doc/DNS.md：补充 127.0.0.1:53 解析失败排障，说明 IP 订阅源仍可能返回域名播放地址
-- doc/99-tvgate-sysctl.txt：新增 Linux 内核参数调优（CentOS 7 / 16GB / 数万并发）
-- golang.org/x/sys 升级至 0.51.0，golang.org/x/crypto 升级至 0.60.0
+### 其它改进
+- 备份中心新增 /api/backup/roots，聚合 docroot、php.allowed_roots 与同步目标目录
+- 仓库同步 delete=true 时清理本地未跟踪残留（protect/exclude/隐藏文件/.bak 保留）
+- 许可证主体回退为 MPL-2.0（MITNC 历史快照仍按当时许可授权）
+- 依赖升级：x/crypto 0.62.0、x/net 0.65.0、quic-go 0.67.0、gortsplib v5 5.8.0
 
 ### 兼容性与升级
-
-- 配置文件向后兼容：旧 config.yaml 可直接使用，本次无新增必填字段
-- HEAD 语义变化是本次唯一的外部行为变更，详见上文；普通 GET 播放不受影响
-- 二进制：下载对应平台压缩包，解压覆盖后重启服务（systemd：systemctl restart tvgate）
-- Docker：docker pull juestnow/tvgate:v3.4.12（或 ghcr.io/qist/tvgate:v3.4.12），重建容器
-- Android App（APK）：qist/tvgate-android 的 v3.4.12 已发布（versionCode 20，内嵌同版本服务端）
-- Android 二进制：Releases 页 TVGate-android-arm64-v8a.zip / TVGate-android-arm32-v7a.zip
-
-### 发布校验
-
-- 每个压缩包附 .dgst 校验文件（MD5/SHA1/SHA256/SHA512），下载后可比对
-- 版本核对：./TVGate-linux-64 -version → v3.4.12
-- 完整改动清单：doc/CHANGELOG.md
-
-### 致谢
-
-感谢 @amorphobia（Xuesong）提交 PR #193「fix: 修复组播 Hub 关闭竞态并避免 HEAD 启动接收」，
-以及完整的现场日志、回归测试和跨平台验证说明；本版组播稳定性修复的主要工作来自该 PR。
-感谢 Dependabot 提交的依赖升级 PR #191、#192。
+- 旧 config.yaml 可直接使用；新增接口沿用 global_auth 全局令牌校验
+- 裸机二进制解压覆盖后重启；Docker 重新拉取 v3.4.13 镜像；Android 二进制包同名升级
 ```
-
----
 
 ## 四、下载与升级（发布核对用）
 
 | 部署方式 | 获取方式 | 升级步骤 |
 |---|---|---|
 | 裸机二进制 | Releases 页 `TVGate-<平台>-<架构>.zip` | 解压覆盖 → 重启服务（`systemctl restart tvgate`） |
-| Docker | `juestnow/tvgate:v3.4.12` / `ghcr.io/qist/tvgate:v3.4.12` | 拉取新镜像 → 重建容器（config 挂载不变） |
+| Docker | `juestnow/tvgate:v3.4.13` / `ghcr.io/qist/tvgate:v3.4.13` | 拉取新镜像 → 重建容器（config 挂载不变） |
 | Android 二进制 | Releases 页 `TVGate-android-{arm64-v8a,arm32-v7a}.zip` | 解压覆盖二进制后重启 |
-| Android App | `qist/tvgate-android` 的 v3.4.12 Release（`TVGate-v3.4.12-{arm64,arm,x86_64}.apk`） | 覆盖安装，或 App 内在线更新 |
-| 源码 | tag `v3.4.12` | `make linux-64`（自动构建 Web UI） |
+| Android App | `qist/tvgate-android` 的 v3.4.13 Release | 覆盖安装，或 App 内在线更新 |
+| 源码 | tag `v3.4.13` | `make linux-64`（自动构建 Web UI） |
 
-## 五、发布核对清单（v3.4.12）
+## 五、发布核对清单（v3.4.13）
 
-- [x] PR #193 已合并，后续修复 `cf5f0aa`、`6c4419f` 已在 main
-- [x] 本地验证：`go build ./...`、`go vet ./...`、`go test ./...` 通过
-- [x] 本地验证：`go test -race -count=5 ./handler ./stream` 通过
-- [x] CI 已通过（`.github/workflows/ci.yml`）
-- [x] tag `v3.4.12` 已推送，33 平台包 + 33 `.dgst` + 33 `.sig` 共 99 个资产上传完成
-- [x] Docker 镜像：`juestnow/tvgate:v3.4.12` / `ghcr.io/qist/tvgate:v3.4.12` 已推送，`latest` 随 tag 更新
-- [x] Android 二进制：`android-arm64-v8a` / `android-arm32-v7a` 构建成功并上传
-- [x] Android APK：`tvgate-android` 仓库 v3.4.12 已发布（arm64 / arm / x86_64，versionCode 20，已签名）
-- [x] GitHub Release 标题与正文已填写（取自「一」「二」精简版）
-- [x] 发布后抽查：Release 二进制（linux-64 包解压）实测 `-version` 输出 v3.4.12；
-      `.dgst` 中 SHA2-256 与本地 `sha256sum` 一致（75192c4d…2386）
-- [x] Docker manifest 核验：Docker Hub / GHCR 的 `v3.4.12` 多架构索引均可读取
-- [x] 本地归档：`download/TVGate-3.4.12.7z`（22 平台，80M）、`download/tvgate-android-3.4.12.zip`
-      （3 APK，38M），均已通过完整性校验
-
-## 六、致谢
-
-感谢 **@amorphobia（Xuesong）** 提交 PR #193
-[`fix: 修复组播 Hub 关闭竞态并避免 HEAD 启动接收`](https://github.com/qist/tvgate/pull/193)，
-并提供了完整的现场日志、回归测试与跨平台验证说明。本版组播稳定性修复的主要工作来自该 PR。
-
-感谢 Dependabot 提交的依赖升级 PR #191、#192。
+- [x] 全量测试、go vet、handler/stream/player 竞态测试通过
+- [x] govulncheck 无已知漏洞；生产依赖 npm audit 无漏洞
+- [x] 版本号 config/version 已更新为 v3.4.13
+- [ ] tag `v3.4.13` 已推送，33 平台包 + `.dgst` + `.sig` 上传完成
+- [ ] Docker 镜像 `v3.4.13` / `latest` 已推送
+- [ ] Android APK 已由 `tvgate-android` 仓库同步发布
+- [ ] 发布后抽查 linux-64 `-version` 输出 v3.4.13

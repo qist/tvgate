@@ -8,6 +8,15 @@
 > 本仓库 `v*` tag 发布的 `TVGate-android-arm64-v8a.zip` / `TVGate-android-arm32-v7a.zip`
 > 是可直接运行或内嵌的服务端二进制；APK 由独立仓库构建，内嵌同版本服务端。
 
+### v3.4.13
+
+```
+1、内嵌服务端同步至 v3.4.13 — 新增对外台标接口与 XMLTV EPG 接口（多来源合并），
+   修复 cron 日字段越界启动 panic、EPG 大源超时丢源、备份中心扫描目录与同步清理增强
+   （详见服务端 v3.4.13 条目）
+2、App 前端无改动 — 本次仅随内嵌服务端重新打包，versionCode 21
+```
+
 ### v3.4.12
 
 ```
@@ -390,6 +399,32 @@
 ---
 
 ## 服务端 (tvgate)
+
+### v3.4.13
+
+```
+1、对外台标接口 — 新增 /api/player/logo（?ch=频道名/tvg-id/key=）、路径式
+   /api/player/logo/<频道名> 与批量清单 /api/player/logos；本地 logo_dir 直出图片、
+   外部台标 302 跳转；支持频道自带 tvg-logo → logo_dir → 多台标模板（订阅 TXT
+   内嵌 logo= 多行 + player.logo 多值 + player.logos）按序探测，404/410 自动回退；
+   追加 &format=json 返回解析结果
+2、XMLTV EPG 接口 — 新增 /api/player/epg.xml 与 /api/player/epg.xml.gz：完整导出
+   当前订阅频道及已加载 XMLTV 多来源合并数据（同 start 去重、来源靠前优先），
+   支持 ?ch=/name= 单频道查询（模板源 + XMLTV 互补）与 ?date= 过滤；完整导出带
+   2 分钟缓存，不在请求路径批量抓取模板源
+3、EPG 拉取加固 — 多来源并发拉取、大源单源超时 30s→3 分钟、失败/超大响应日志；
+   gzip 解压后大小上限 128MB，防解压炸弹
+4、cron 修复 — 日字段位表长度 31→32 并加边界保护，修复 1-31 日越界导致启动 panic
+5、备份中心 — 新增 /api/backup/roots 聚合 PHP docroot、php.allowed_roots 与同步
+   目标目录，备份接口统一按 root 索引取目录
+6、仓库同步 — delete=true 时清理本地未跟踪残留文件（protect/exclude/隐藏文件/
+   .bak 仍跳过）
+7、许可证 — 主体许可回退为 MPL-2.0（2026-12-20~12-29 的 MITNC 历史快照仍按当时
+   许可授权），同步更新 README/THIRD-PARTY-NOTICES；PR #193 贡献继续按 MPL-2.0
+8、依赖安全升级 — golang.org/x/crypto 0.62.0、x/net 0.65.0、quic-go 0.67.0、
+   gortsplib v5 5.8.0、vite 开发依赖更新；govulncheck 无已知漏洞
+9、兼容性 — 配置格式向后兼容；新增端点均在保留 global_auth 校验下提供
+```
 
 ### v3.4.12
 
