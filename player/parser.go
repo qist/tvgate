@@ -139,11 +139,17 @@ func parseTXT(content []byte, src string) ([]*Channel, EPGSource) {
 				continue
 			}
 		}
-		// 台标模板：logo=... 且含 {name}
-		if strings.HasPrefix(line, "logo") && strings.Contains(line, "{name}") {
+		// 台标模板：logo=... 含 {name} 或 {id}；可写多行（按行序即来源优先级）
+		if strings.HasPrefix(line, "logo") {
 			if eq := strings.Index(line, "="); eq >= 0 {
-				es.Logo = strings.TrimSpace(line[eq+1:])
-				continue
+				val := strings.TrimSpace(line[eq+1:])
+				if strings.Contains(val, "{name}") || strings.Contains(val, "{id}") {
+					if es.Logo == "" {
+						es.Logo = val
+					}
+					es.Logos = append(es.Logos, val)
+					continue
+				}
 			}
 		}
 		// 组/文件级默认 UA：独立 `ua=xxx` 行，作用于后续所有频道（再次出现覆盖；ua= 空值恢复默认）。

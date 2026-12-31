@@ -338,7 +338,13 @@ func RegisterJXAndProxyMux(mux *http.ServeMux, cfg *config.Config) {
 		ph := player.EnsureHandler(&cfg.Player)
 		mux.Handle("/api/player/channels", SecurityHeaders(http.HandlerFunc(ph.ServeChannels)))
 		mux.Handle("/api/player/epg", SecurityHeaders(http.HandlerFunc(ph.ServeEPG)))
+		mux.Handle("/api/player/epg.xml", SecurityHeaders(http.HandlerFunc(ph.ServeEPGXML)))
+		mux.Handle("/api/player/epg.xml.gz", SecurityHeaders(http.HandlerFunc(ph.ServeEPGXML)))
 		mux.Handle("/api/player/catchup", SecurityHeaders(http.HandlerFunc(ph.ServeCatchup)))
+		// 对外台标接口：按频道名查询单频道（本地直出/外链 302/JSON）、路径式别名与批量清单
+		mux.Handle("/api/player/logo", SecurityHeaders(http.HandlerFunc(ph.ServeLogo)))
+		mux.Handle("/api/player/logo/", SecurityHeaders(http.HandlerFunc(ph.ServeLogoPath)))
+		mux.Handle("/api/player/logos", SecurityHeaders(http.HandlerFunc(ph.ServeLogos)))
 		mux.Handle("/player/", SecurityHeaders(http.HandlerFunc(ph.ServePull)))
 		// 旧版 /pp/ 独立播放页：直接服务 SPA 播放器（不跳转后台路径，
 		// 避免 Location 头泄露隐藏的 web.path）；页面资源走 /pp/assets/

@@ -303,6 +303,7 @@ func epgStandardData(progs []Program) []epgStandardEntry {
 			Title: p.Title,
 			Start: epgClock(p.Start),
 			End:   epgClock(p.Stop),
+			Desc:  p.Desc,
 		})
 	}
 	return out
@@ -511,12 +512,13 @@ func parseEPGContent(body []byte) []Program {
 			Start string `json:"start"`
 			End   string `json:"end"`
 			Title string `json:"title"`
+			Desc  string `json:"desc"`
 		} `json:"epg_data"`
 	}
 	if err := json.Unmarshal(body, &epgObj); err == nil && len(epgObj.EpgData) > 0 {
 		out := make([]Program, 0, len(epgObj.EpgData))
 		for _, e := range epgObj.EpgData {
-			out = append(out, Program{Start: e.Start, Stop: e.End, Title: e.Title})
+			out = append(out, Program{Start: e.Start, Stop: e.End, Title: e.Title, Desc: e.Desc})
 		}
 		return out
 	}
@@ -527,11 +529,7 @@ func parseEPGContent(body []byte) []Program {
 	if err := xml.Unmarshal(body, &x); err == nil && len(x.Programmes) > 0 {
 		out := make([]Program, 0, len(x.Programmes))
 		for _, p := range x.Programmes {
-			title := ""
-			if len(p.Title) > 0 {
-				title = p.Title[0].Value
-			}
-			out = append(out, Program{Start: p.Start, Stop: p.Stop, Title: title})
+			out = append(out, Program{Start: p.Start, Stop: p.Stop, Title: firstXMLTVText(p.Title), Desc: firstXMLTVText(p.Desc)})
 		}
 		return out
 	}
@@ -540,11 +538,12 @@ func parseEPGContent(body []byte) []Program {
 		Title string `json:"title"`
 		Start string `json:"start"`
 		Stop  string `json:"stop"`
+		Desc  string `json:"desc"`
 	}
 	if json.Unmarshal(body, &j) == nil && len(j) > 0 {
 		out := make([]Program, 0, len(j))
 		for _, p := range j {
-			out = append(out, Program{Start: p.Start, Stop: p.Stop, Title: p.Title})
+			out = append(out, Program{Start: p.Start, Stop: p.Stop, Title: p.Title, Desc: p.Desc})
 		}
 		return out
 	}

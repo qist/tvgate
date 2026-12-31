@@ -159,7 +159,8 @@ type PlayerConfig struct {
 	// Epgs 多 EPG 来源：追加在 Epg 之后，按序编号越靠前优先级越高。
 	// 同类型来源（xml 全部 / template 全部）节目单合并；另一类型在首选无结果时补齐。
 	Epgs           []string      `yaml:"epgs,omitempty"`
-	Logo           string        `yaml:"logo"`            // 逗号TXT 订阅的台标模板（含 {name} 占位符），如 https://logo.<your-domain>/{name}.png
+	Logo           string        `yaml:"logo"`            // 逗号TXT 订阅的台标模板（含 {name}/{id} 占位符），如 https://logo.<your-domain>/{name}.png（按源站地址写）；支持换行/分号/逗号分隔多个来源
+	Logos          []string      `yaml:"logos,omitempty"` // 多台标来源：追加在 Logo 之后，对外台标接口按序探测，缺失自动回退下一个
 	LogoDir        string        `yaml:"logo_dir"`        // 本地台标目录（如 /opt/TVLogo），频道 logo 用该目录下 <频道名>.png，经 /player/logo/ 服务
 	UpdateInterval time.Duration `yaml:"update_interval"` // 订阅定时刷新间隔，默认 2h；整份 XMLTV EPG（epg 填固定 xml/xml.gz URL）的刷新与订阅共用同一时钟，每周期随 Reload 一起重拉
 	UA             string        `yaml:"ua"`              // 默认 User-Agent；频道未指定 ua= 时请求上游使用（部分源限制浏览器 UA）

@@ -32,6 +32,8 @@ export function PlayerPage() {
   const [subsText, setSubsText] = useState("");
   /** 多 EPG 来源同上（一行一个） */
   const [epgsText, setEpgsText] = useState("");
+  /** 多台标来源同上（一行一个） */
+  const [logosText, setLogosText] = useState("");
   const [notice, setNotice] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
   const [copied, setCopied] = useState(false);
   // 全局授权配置：启用 global_auth 后，/pp 与 /api/player/* 都要带令牌，
@@ -55,6 +57,10 @@ export function PlayerPage() {
   const externalLink = appendGlobalToken(`${window.location.origin}/pp`, globalAuth);
   // 对外 EPG 接口地址：可原样填到别的播放器当 EPG 源（{name} 由对方按频道名填充）
   const epgEndpoint = appendGlobalToken(`${window.location.origin}/api/player/epg?ch={name}&date={date}`, globalAuth);
+  // 对外 XMLTV 接口（整份/单频道 XML/XML.gz）
+  const epgXmlEndpoint = appendGlobalToken(`${window.location.origin}/api/player/epg.xml.gz`, globalAuth);
+  // 对外台标接口（按频道名查询）
+  const logoEndpoint = appendGlobalToken(`${window.location.origin}/api/player/logo?ch={name}`, globalAuth);
 
   const copyExternal = async () => {
     // HTTP 局域网环境无 navigator.clipboard（非安全上下文），退化为 execCommand
@@ -84,6 +90,7 @@ export function PlayerPage() {
     setCfg(next);
     setSubsText(next.subscriptions.join("\n"));
     setEpgsText(next.epgs.join("\n"));
+    setLogosText(next.logos.join("\n"));
   }, []);
   useEffect(() => {
     refresh();
@@ -99,7 +106,7 @@ export function PlayerPage() {
       return;
     }
     try {
-      await savePlayer({ ...cfg, subscriptions, epgs: parseSources(epgsText), subscription: cfg.subscription.trim(), epg: cfg.epg.trim(), logo: cfg.logo.trim(), logo_dir: cfg.logo_dir.trim(), update_interval: cfg.update_interval.trim(), ua: cfg.ua.trim() });
+      await savePlayer({ ...cfg, subscriptions, epgs: parseSources(epgsText), logos: parseSources(logosText), subscription: cfg.subscription.trim(), epg: cfg.epg.trim(), logo: cfg.logo.trim(), logo_dir: cfg.logo_dir.trim(), update_interval: cfg.update_interval.trim(), ua: cfg.ua.trim() });
       setNotice({ type: "ok", msg: "配置保存成功，热加载将自动刷新" });
       setTimeout(refresh, 6500);
     } catch (e) {
@@ -160,7 +167,7 @@ export function PlayerPage() {
             <span className="text-sm">安卓设备启动进入播放页</span>
           </div>
           <p className="text-xs text-muted-foreground">YAML 标记位（player.android_autoplay）：安卓客户端 App 读取该标记自行控制启动是否进入播放页；未配置默认不进入，显式开启后才自动进入。本服务不做任何行为控制。</p>
-          <p className="text-xs text-muted-foreground">开启后挂载 /api/player/channels、/player/&lt;key&gt;、/api/player/epg 与播放页 /web/player；/pp/ 为独立播放页入口（不跳转、不暴露后台路径）</p>
+          <p className="text-xs text-muted-foreground">开启后挂载 /api/player/channels、/player/&lt;key&gt;、/api/player/epg、/api/player/epg.xml(.gz)、/api/player/logo 与播放页 /web/player；/pp/ 为独立播放页入口（不跳转、不暴露后台路径）</p>
           <Field label="订阅源" hint="M3U 或 逗号TXT；此地址 = 允许拉取的源白名单，真实流地址不外露。本栏也可直接写多个源（换行/逗号/分号分隔），更多源建议填下方「多订阅源」">
             <Input
               className="font-mono"
@@ -224,17 +231,35 @@ export function PlayerPage() {
           </Field>
           <Field
             label="对外 EPG 接口（可填到其它播放器当 EPG 源）"
-            hint={`本机同时提供标准查询接口：${epgEndpoint}（key= 为播放器内部用法；ch= 可填频道名或 tvg-id，第三方无需知道订阅格式）。响应为 112114 兼容形态（channel_name/epg_data，时间为 HH:MM）。接口受全局 token 保护（与其它 /api 一致）。`}
+            hint={`本机同时提供标准查询接口：${epgEndpoint}（key= 为播放器内部用法；ch= 可填频道名或 tvg-id，第三方无需知道订阅格式）。响应为 112114 兼容形态（channel_name/epg_data，时间为 HH:MM）。另提供 XMLTV 直出接口：${epgXmlEndpoint}（支持 ch/name 单频道与 date 过滤，把 .gz 去掉即未压缩 XML）。接口受全局 token 保护（与其它 /api 一致）。`}
           >
             <Input className="font-mono" readOnly value={epgEndpoint} onFocus={(e) => e.currentTarget.select()} />
+            <Input className="mt-1.5 font-mono" readOnly value={epgXmlEndpoint} onFocus={(e) => e.currentTarget.select()} />
           </Field>
-          <Field label="台标模板（可选，M3U/txt 无 tvg-logo 时兜底）" hint="含 {name}=频道名；M3U 自带 tvg-logo 优先">
+          <Field label="台标模板（可选，M3U/txt 无 tvg-logo 时兜底）" hint="含 {name}=频道名、{id}=tvg-id；M3U 自带 tvg-logo 优先">
             <Input
               className="font-mono"
               value={cfg.logo}
               onChange={(e) => setCfg({ ...cfg, logo: e.target.value })}
               placeholder="https://logo.&lt;your-domain&gt;/{name}.png"
             />
+          </Field>
+          <Field
+            label="其他台标来源（可选，一行一个）"
+            hint="与上方台标模板组成多源台标：对外 /api/player/logo 按序探测，当前来源没有（404/410）自动回退下一个；本地 logo_dir 优先于模板。"
+          >
+            <textarea
+              className="flex min-h-[4.5rem] w-full rounded-[var(--radius)] border border-input bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              value={logosText}
+              onChange={(e) => setLogosText(e.target.value)}
+              spellCheck={false}
+            />
+          </Field>
+          <Field
+            label="对外台标接口（可填到其它播放器/系统）"
+            hint={`${logoEndpoint}（ch/name 可填频道名或 tvg-id，key= 为播放器内部用法；追加 &format=json 返回 JSON）。路径式等价地址：${window.location.origin}/api/player/logo/{name}；批量清单：${window.location.origin}/api/player/logos。本地台标直接输出图片，外链 302 跳转；多来源时自动回退到有台标的来源。接口受全局 token 保护（与其它 /api 一致）。`}
+          >
+            <Input className="font-mono" readOnly value={logoEndpoint} onFocus={(e) => e.currentTarget.select()} />
           </Field>
           <Field label="本地台标目录（可选）" hint="填此目录则频道 logo 取 &lt;频道名&gt;.png（经 /player/logo/ 服务），优先于上方模板">
             <Input

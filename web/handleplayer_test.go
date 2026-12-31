@@ -139,6 +139,49 @@ func TestBuildPlayerNodeEpgs(t *testing.T) {
 	}
 }
 
+// TestBuildPlayerNodeLogos 保存 player 段时写出 logos 序列（多台标来源）。
+func TestBuildPlayerNodeLogos(t *testing.T) {
+	want := []string{"https://logo1.example.com/{name}.png", "https://logo2.example.com/{id}.png"}
+	node := buildPlayerNode(map[string]interface{}{
+		"enabled": true,
+		"logo":    "https://logo0.example.com/{name}.png",
+		"logos":   []interface{}{want[0], " " + want[1] + " "},
+	})
+	out, err := yaml.Marshal(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Player config.PlayerConfig `yaml:"player"`
+	}
+	if err := yaml.Unmarshal([]byte("player:\n"+indentLines(out)), &parsed); err != nil {
+		t.Fatalf("解析产物失败: %v", err)
+	}
+	if len(parsed.Player.Logos) != len(want) {
+		t.Fatalf("logos 不符: %v", parsed.Player.Logos)
+	}
+	for i := range want {
+		if parsed.Player.Logos[i] != want[i] {
+			t.Fatalf("logos[%d] 不符: %q", i, parsed.Player.Logos[i])
+		}
+	}
+	for _, c := range []struct {
+		name string
+		body map[string]interface{}
+	}{
+		{"未提交 logos", map[string]interface{}{"enabled": true}},
+		{"提交空数组", map[string]interface{}{"enabled": true, "logos": []interface{}{}}},
+	} {
+		plain, err := yaml.Marshal(buildPlayerNode(c.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(plain), "logos") {
+			t.Fatalf("[%s] 不该写出 logos: %s", c.name, plain)
+		}
+	}
+}
+
 func indentLines(b []byte) string {
 	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 	for i := range lines {

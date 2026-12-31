@@ -11,6 +11,8 @@ export interface PlayerConfig {
   /** 多 EPG 来源：追加在 epg 之后，按序合并（同类型来源节目单合并，不同类型互补补齐） */
   epgs: string[];
   logo: string;
+  /** 多台标来源：追加在 logo 之后，对外台标接口按序探测，缺失回退 */
+  logos: string[];
   logo_dir: string;
   /** Go time.Duration 字符串（如 2h / 30m），空串表示默认 2h */
   update_interval: string;
@@ -33,6 +35,9 @@ export async function getPlayer(): Promise<PlayerConfig> {
       ? data.epgs.filter((s): s is string => typeof s === "string" && s.trim() !== "")
       : [],
     logo: data.logo || "",
+    logos: Array.isArray(data.logos)
+      ? data.logos.filter((s): s is string => typeof s === "string" && s.trim() !== "")
+      : [],
     logo_dir: data.logo_dir || "",
     // 默认 2h 时后端返回 "2h0m0s"，按旧版行为显示为空（代表默认）
     update_interval: interval === "2h0m0s" ? "" : interval,
