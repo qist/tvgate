@@ -12,7 +12,7 @@ import (
 type expr struct {
 	minute [60]bool
 	hour   [24]bool
-	dom    [31]bool // 每月的某一天 1-31
+	dom    [32]bool // 每月的某一天 1-31
 	month  [13]bool // 1-12
 	dow    [8]bool  // 0-6（0/7 = 周日）
 	// domRestricted / dowRestricted 标记日字段是否被显式约束（非 "*"）。
@@ -125,7 +125,7 @@ func parseFieldPart(part string, min, max int, set []bool) error {
 
 // dayMatches 判断时间 t 是否命中「日」约束。
 func (e *expr) dayMatches(t time.Time) bool {
-	dom := t.Day() >= 1 && t.Day() <= 31 && e.dom[t.Day()]
+	dom := t.Day() >= 1 && t.Day() < len(e.dom) && e.dom[t.Day()]
 	dow := e.dow[int(t.Weekday())]
 	switch {
 	case e.domRestricted && e.dowRestricted:
