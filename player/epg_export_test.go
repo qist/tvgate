@@ -112,7 +112,8 @@ func TestServeEPGXMLExport(t *testing.T) {
 		t.Fatalf("单频道 xml 应 200, got %d body=%s", rrCh.Code, rrCh.Body.String())
 	}
 	bodyCh := rrCh.Body.String()
-	if !strings.Contains(bodyCh, `start="20260901080000 +0800"`) || !strings.Contains(bodyCh, `stop="20260901093000 +0800"`) ||
+	// 时区随运行环境（CI 为 UTC，本地常为 +0800），只校验日期时刻与分隔符
+	if !strings.HasPrefix(bodyCh, "") || !strings.Contains(bodyCh, `start="20260901080000 `) || !strings.Contains(bodyCh, `stop="20260901093000 `) ||
 		!strings.Contains(bodyCh, `北京新闻`) || !strings.Contains(bodyCh, `<channel id="北京卫视">`) {
 		t.Fatalf("单频道 XMLTV 时间/频道不对:\n%s", bodyCh)
 	}
